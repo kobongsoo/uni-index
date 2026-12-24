@@ -15,6 +15,7 @@ permissions:
 
 env:
   PYTHONUTF8: "1"
+  AWS_LC_SYS_PREBUILT_NASM: "1"      # 윈도우에서 암호화 라이브러리(MongoDB 연결용)를 NASM 없이 빌드
   PYTHON_VERSION: "3.12.16"
   PARSER: struct_docparse-0.7.0-1feb569
   PARSER_TAG: v0.7.0

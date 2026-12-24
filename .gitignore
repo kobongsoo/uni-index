@@ -25,3 +25,5 @@ target/
 *.db
 *.db-wal
 *.db-shm
+/eval/ui002/data/
+/eval/ui002/runs/

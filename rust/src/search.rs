@@ -124,15 +124,15 @@ fn shares_any(left: &[String], right: &[String]) -> bool {
 //------------------------------------------------------------------
 fn fuse_by_rank(rankings: Vec<Vec<Hit>>, rrf_k: f64) -> Vec<Hit> {
     let mut fused: Vec<Hit> = Vec::new();
-    let mut position_by_id: HashMap<i64, usize> = HashMap::new();
+    let mut position_by_id: HashMap<String, usize> = HashMap::new();
     for ranking in rankings {
         for (position, mut hit) in ranking.into_iter().enumerate() {
             let score = 1.0 / (rrf_k + (position + 1) as f64);
-            match position_by_id.get(&hit.row_id) {
+            match position_by_id.get(&hit.chunk_id) {
                 Some(&found) => fused[found].score += score,
                 None => {
                     hit.score = score;
-                    position_by_id.insert(hit.row_id, fused.len());
+                    position_by_id.insert(hit.chunk_id.clone(), fused.len());
                     fused.push(hit);
                 }
             }
@@ -147,9 +147,9 @@ fn fuse_by_rank(rankings: Vec<Vec<Hit>>, rrf_k: f64) -> Vec<Hit> {
 // => 받아쓴 말은 틀린 글자가 많고 한 조각에 여러 이야기가 섞여, 리랭커만 믿으면 맞는 조각이 뒤로 밀림
 //    (조정용 질문 85개에서 앞 3개 : 리랭커만 0.800, 벡터만 0.918, 둘을 합침 0.929)
 // => 음성 · 동영상이 있던 자리 안에서만 바꾸므로 문서 · 도면의 순위는 그대로. score 는 리랭커 점수 그대로라 자리 순서와 다를 수 있음
-// -in : hits = 리랭커 순으로 놓인 것,  vector_order = 벡터 검색 순서의 row_id
+// -in : hits = 리랭커 순으로 놓인 것,  vector_order = 벡터 검색 순서의 chunk_id
 //------------------------------------------------------------------
-fn reorder_speech(hits: &mut [Hit], vector_order: &[i64], rrf_k: f64) {
+fn reorder_speech(hits: &mut [Hit], vector_order: &[String], rrf_k: f64) {
     let slots: Vec<usize> = (0..hits.len()).filter(|&slot| hits[slot].start_ms.is_some()).collect();
     if vector_order.is_empty() {
         return; // 임베딩 서버가 안 되면 리랭커 순서 그대로
@@ -158,7 +158,7 @@ fn reorder_speech(hits: &mut [Hit], vector_order: &[i64], rrf_k: f64) {
     for (position, &slot) in slots.iter().enumerate() {
         let hit = hits[slot].clone();
         let mut score = 1.0 / (rrf_k + (position + 1) as f64);
-        if let Some(found) = vector_order.iter().position(|&row_id| row_id == hit.row_id) {
+        if let Some(found) = vector_order.iter().position(|chunk_id| *chunk_id == hit.chunk_id) {
             score += 1.0 / (rrf_k + (found + 1) as f64); // 문서까지 센 벡터 순위
         }
         speech.push((score, hit));
@@ -245,7 +245,7 @@ impl Engine {
         }
         let limit = self.search_config.branch_limit;
         let (vector_hits, text_hits, is_stale) = self.store.search(&request.query, vector.as_deref(), &request.groups, request.kinds.as_deref(), limit)?;
-        let vector_order: Vec<i64> = vector_hits.iter().map(|hit| hit.row_id).collect();
+        let vector_order: Vec<String> = vector_hits.iter().map(|hit| hit.chunk_id.clone()).collect();
         if is_stale {
             result.degraded.push("stale_vectors");
         }
@@ -466,7 +466,7 @@ impl Engine {
     // -out: {"state": "none" | "same" | "changed" | "forbidden", "doc_id": "d_…"}
     //------------------------------------------------------------------
     pub fn check_file(&self, request: &CheckRequest) -> Result<Value> {
-        let doc_id = make_doc_id(&request.path);
+        let doc_id = make_doc_id(self.store.source(), &request.path);
         let Some(document) = self.store.get_document(&doc_id)? else {
             return Ok(json!({"state": "none", "doc_id": ""}));
         };
@@ -486,21 +486,21 @@ impl Engine {
 mod speech_tests {
     use super::*;
 
-    fn hit(row_id: i64, start_ms: Option<i64>) -> Hit {
-        Hit { row_id, start_ms, ..Default::default() }
+    fn hit(number: i64, start_ms: Option<i64>) -> Hit {
+        Hit { chunk_id: number.to_string(), start_ms, ..Default::default() }
     }
 
     #[test]
     fn only_speech_moves() {
         // 리랭커 순서 : 문서 1, 말 2, 문서 3, 말 4, 말 5.  벡터 순서 : 5, 4, 3, 1, 2
         let mut hits = vec![hit(1, None), hit(2, Some(0)), hit(3, None), hit(4, Some(0)), hit(5, Some(0))];
-        reorder_speech(&mut hits, &[5, 4, 3, 1, 2], 60.0);
-        let ids: Vec<i64> = hits.iter().map(|hit| hit.row_id).collect();
+        reorder_speech(&mut hits, &[5, 4, 3, 1, 2].map(|number| number.to_string()), 60.0);
+        let ids: Vec<i64> = hits.iter().map(|hit| hit.chunk_id.parse().unwrap()).collect();
         assert_eq!((ids[0], ids[2]), (1, 3)); // 문서 자리는 그대로
         assert_eq!([ids[1], ids[3], ids[4]], [5, 4, 2]);
         // 벡터가 없으면 그대로
         let mut hits = vec![hit(2, Some(0)), hit(4, Some(0))];
         reorder_speech(&mut hits, &[], 60.0);
-        assert_eq!(hits[0].row_id, 2);
+        assert_eq!(hits[0].chunk_id, "2");
     }
 }

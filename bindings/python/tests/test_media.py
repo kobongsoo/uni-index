@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from test_uni_index import DIM, fake_vector, make_index, run_index, server          # noqa: F401 (pytest 가 씀)
+from test_uni_index import only_sqlite
 from uni_index import UniIndexError
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_worker.py")
@@ -280,6 +281,7 @@ def test_missing_worker_and_wrong_input(make_media, make_index, media_server, fo
 #----------------------------------------------------------------------
 # 1단계에서 만든 DB 파일
 #----------------------------------------------------------------------
+@only_sqlite
 def test_opens_stage1_database(make_media, make_index, folder, tmp_path):           # noqa: F811
     old = make_index()
     run_index(old, folder)                                      # media 설정이 없으면 문서만

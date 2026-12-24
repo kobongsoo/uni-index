@@ -56,8 +56,10 @@ fn strip_windows_prefix(text: &str) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(text).to_string()
 }
 
-pub fn make_doc_id(canonical: &str) -> String {
-    format!("d_{}", &sha256_text(canonical)[..16])
+// 문서 번호. source = 색인한 컴퓨터의 이름 (SQLite 는 '' => 예전과 같은 번호)
+pub fn make_doc_id(source: &str, canonical: &str) -> String {
+    let text = if source.is_empty() { canonical.to_string() } else { format!("{source}\n{canonical}") };
+    format!("d_{}", &sha256_text(&text)[..16])
 }
 
 pub fn is_same_or_under(path: &str, parent: &str) -> bool {

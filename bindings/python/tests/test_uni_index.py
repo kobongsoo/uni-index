@@ -1,5 +1,5 @@
 #----------------------------------------------------------------------
-# UNI-INDEX 시험 — 실제 파서 · 실제 SQLite, 임베딩 · 리랭커만 가짜 서버
+# UNI-INDEX 시험 — 실제 파서 · 실제 저장소(기본 SQLite, stores.py), 임베딩 · 리랭커만 가짜 서버
 # - 실행 : python -m pytest bindings/python/tests   (먼저 cargo build --release)
 # - 위치 : 환경변수 UNI_TEST_PARSER(파서 라이브러리) · UNI_TEST_LIB(이 라이브러리). 없으면 아래 기본 위치. 파서가 없으면 건너뜀
 #----------------------------------------------------------------------
@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from stores import STORE, clear_store, store_options
 from uni_index import UniIndex, UniIndexError
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -26,6 +27,7 @@ PARSER = os.environ.get("UNI_TEST_PARSER", os.path.join(
 TOKENIZER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiny_tokenizer.json")      # 낱말 수를 세는 작은 것
 DIM = 64
 
+only_sqlite = pytest.mark.skipif(STORE != "sqlite", reason="SQLite 파일만의 시험")
 pytestmark = pytest.mark.skipif(not os.path.isfile(PARSER), reason="파서가 없음")
 
 
@@ -85,14 +87,17 @@ def server():
 @pytest.fixture
 def make_index(server, tmp_path):
     opened:list = []
+    clear_store()
 
     def make(**changes)->UniIndex:
-        options = {"db": str(tmp_path / "색인" / "시험.db"),
+        options = {**store_options(path=str(tmp_path / "색인" / "시험.db")),
                    "embed": {"url": server.url + "/embed", "model": "fake", "dim": DIM, "retries": 1},
                    "rerank": {"url": server.url + "/rerank", "model": "fake", "retries": 1},
                    "parser": {"lib_path": PARSER, "min_version": "0.7.0",
                               "chunk": {"tokenizer": TOKENIZER, "tokens": 64, "overlap": 0, "min_tokens": 4}}}
+        make.options = dict(options)
         options.update(changes)
+        options = {name: value for name, value in options.items() if value is not None}
         index = UniIndex(LIB_PATH, options=options)
         opened.append(index)
         return index
@@ -100,6 +105,7 @@ def make_index(server, tmp_path):
     yield make
     for index in opened:
         index.close()
+    clear_store()
 
 
 @pytest.fixture
@@ -352,6 +358,7 @@ def test_bad_calls(make_index, tmp_path):
         UniIndex(LIB_PATH, options={"db": str(tmp_path / "a.db"), "모르는설정": 1})
 
 
+@only_sqlite
 def test_db_file_is_private_and_not_sqlite_is_refused(make_index, tmp_path):
     make_index()
     if sys.platform != "win32":

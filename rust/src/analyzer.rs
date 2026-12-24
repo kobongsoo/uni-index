@@ -81,6 +81,12 @@ pub fn index_text(text: &str) -> String {
 // -out: '"경조" OR "조금"' (찾을 조각이 없으면 '')
 //------------------------------------------------------------------
 pub fn match_query(question: &str) -> String {
+    let quoted: Vec<String> = query_terms(question).iter().map(|term| format!("\"{term}\"")).collect();
+    quoted.join(" OR ")
+}
+
+// 질문의 조각 (겹치는 것은 하나만)
+pub fn query_terms(question: &str) -> Vec<String> {
     let mut unique: Vec<String> = Vec::new();
     for term in terms(question) {
         if !unique.contains(&term) {
@@ -90,8 +96,7 @@ pub fn match_query(question: &str) -> String {
             break;
         }
     }
-    let quoted: Vec<String> = unique.iter().map(|term| format!("\"{term}\"")).collect();
-    quoted.join(" OR ")
+    unique
 }
 
 #[cfg(test)]

@@ -5,17 +5,17 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::config::{Config, SearchConfig};
+use crate::config::{Config, SearchConfig, StoreConfig};
 use crate::error::{Result, UniError};
 use crate::indexer::{scan, Progress};
 use crate::media::Media;
 use crate::parser::DocParser;
 use crate::remote::{Embedder, Reranker};
-use crate::store::Store;
+use crate::store::{open_store, Store};
 
 pub struct Engine {
-    pub(crate) db_path: String,
-    pub(crate) store: Store,
+    pub(crate) db_path: Option<String>, // SQLite 파일 (서버 저장소면 None)
+    pub(crate) store: Box<dyn Store>,
     pub(crate) embedder: Embedder,
     pub(crate) reranker: Option<Reranker>,
     pub(crate) parser: Option<DocParser>,
@@ -50,14 +50,18 @@ impl Engine {
     pub fn open(options: &str) -> Result<Engine> {
         let config: Config = serde_json::from_str(options).map_err(|e| UniError::invalid(format!("설정이 잘못됨: {e}")))?;
         config.check().map_err(UniError::invalid)?;
-        let media = config.media.map(Media::new);
+        let store = open_store(&config)?;
+        let media = config.media.clone().map(Media::new);
         let mut extensions: Vec<String> = config.extensions.iter().map(|extension| extension.to_lowercase()).collect();
         if let Some(media) = &media {
             extensions.extend(media.all_extensions());
         }
         Ok(Engine {
-            store: Store::open(&config.db, config.embed.dim, &config.embed.model)?,
-            db_path: config.db,
+            store,
+            db_path: config.db.clone().or(match &config.store {
+                Some(StoreConfig::Sqlite(sqlite)) => Some(sqlite.path.clone()),
+                _ => None,
+            }),
             embed_model: config.embed.model.clone(),
             dim: config.embed.dim,
             embedder: Embedder::new(config.embed),
@@ -94,7 +98,7 @@ impl Engine {
                 self.store.forget_removed_vectors()?;
                 Ok(json!({"removed": is_removed}))
             }
-            "status" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "db": self.db_path, "embed_model": self.embed_model,
+            "status" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "db": self.db_path, "store": self.store.describe(), "embed_model": self.embed_model,
                                   "documents": self.store.list_documents()?.len(), "chunks": self.store.chunk_count()?,
                                   "media_model": self.media.as_ref().map(|media| &media.model), "images": self.store.media_count()?})),
             "search_by_file" => to_value(self.search_by_file(&read_request(params)?)?),

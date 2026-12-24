@@ -179,7 +179,12 @@ impl Engine {
                     let _ = self.store.acquire_lock(renew_owner, LOCK_LEASE_SEC); // 잠깐 막힌 것이면 다음에 다시
                 }
             });
-            let outcome = self.index_files(&files, request, &mut report, progress).and_then(|()| {
+            let outcome = self.store.begin_index().and_then(|()| {
+                // 중간에 멈춰도 다 쓴 문서는 보이게 한다. 둘 다 실패하면 먼저 난 오류를 알림
+                let indexed = self.index_files(&files, request, &mut report, progress);
+                let flushed = self.store.flush();
+                indexed.and(flushed)
+            }).and_then(|()| {
                 if can_prune && report.stopped.is_empty() {
                     self.prune(&files, &mut report)?;
                 }
@@ -262,9 +267,10 @@ impl Engine {
 
     // 폴더에서 사라진 문서 지우기 (이 폴더 아래 문서만)
     fn prune(&self, files: &[PathBuf], report: &mut IndexReport) -> Result<()> {
-        let live: HashSet<String> = files.iter().map(|file| make_doc_id(&canonical_path(&file.to_string_lossy()))).collect();
+        let live: HashSet<String> = files.iter().map(|file| make_doc_id(self.store.source(), &canonical_path(&file.to_string_lossy()))).collect();
         for document in self.store.list_documents()? {
-            if is_same_or_under(&document.path, &report.path) && !live.contains(&document.doc_id) {
+            let is_mine = document.source == self.store.source(); // 다른 컴퓨터가 같은 경로를 색인했을 수 있음
+            if is_mine && is_same_or_under(&document.path, &report.path) && !live.contains(&document.doc_id) {
                 self.store.remove_document(&document.doc_id)?;
                 report.removed += 1;
             }
@@ -293,7 +299,7 @@ impl Run<'_> {
     fn index_one(&self, file: &Path, report: &mut IndexReport) -> Result<String> {
         // 1) 안 바뀐 문서면 건너뜀
         let path = canonical_path(&file.to_string_lossy());
-        let doc_id = make_doc_id(&path);
+        let doc_id = make_doc_id(self.engine.store.source(), &path);
         let content_hash = file_hash(file).map_err(|e| UniError::new(E_FILE, "file", e.to_string()))?;
         let old = self.existing.get(&doc_id);
         let media = self.engine.media.as_ref().filter(|media| media.handles(file));
@@ -335,7 +341,7 @@ impl Run<'_> {
         let document = Document {
             doc_id, title: title.clone(), path, format: prepared.format, kind: prepared.kind,
             status: "ok".into(), error: None, content_hash: Some(content_hash), index_hash: Some(index_hash.clone()),
-            chunks: prepared.chunks.len() as i64, warnings: json!(prepared.warnings), groups, indexed_at: None,
+            chunks: prepared.chunks.len() as i64, warnings: json!(prepared.warnings), groups, indexed_at: None, source: self.engine.store.source().to_string(),
         };
         let media_model = media.map_or("", |media| media.model.as_str());
         self.engine.store.replace_document(&document, &prepared.chunks, &vectors, &prepared.markdown, media_model, &prepared.media)?;
@@ -459,6 +465,6 @@ impl Run<'_> {
     fn mark_failed(&self, file: &Path, reason: &str) -> Result<()> {
         let path = canonical_path(&file.to_string_lossy());
         let short_reason: String = reason.chars().take(MAX_REASON).collect();
-        self.engine.store.mark_failed(&make_doc_id(&path), &title_of(file), &path, &short_reason)
+        self.engine.store.mark_failed(&make_doc_id(self.engine.store.source(), &path), &title_of(file), &path, &short_reason)
     }
 }
