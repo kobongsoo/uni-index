@@ -1,0 +1,21 @@
+#----------------------------------------------------------------------
+# uni_index 파이썬 패키지 (라이브러리 파일은 경로로 준다)
+# - 설치 : pip install bindings/python        - 시험 : python -m pytest bindings/python/tests
+#----------------------------------------------------------------------
+[project]
+name = "uni-index"
+version = "0.3.0"
+description = "UNI-INDEX 문서 색인 · 검색 라이브러리의 파이썬 연결 (표준 라이브러리만 씀)"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["uni_index"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

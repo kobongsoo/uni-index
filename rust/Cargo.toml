@@ -1,0 +1,32 @@
+#----------------------------------------------------------------------
+# UNI-INDEX — 문서 색인 · 검색 DLL
+# - 빌드 : cargo build --release   → target/release/libuni_index.dylib (.so · .dll)
+# - 시험 : cargo test
+#----------------------------------------------------------------------
+[package]
+name = "uni_index"
+version = "0.3.0"
+edition = "2021"
+description = "문서 색인과 검색을 C 함수 + JSON 으로 제공하는 라이브러리"
+publish = false
+
+[lib]
+name = "uni_index"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }     # SQLite 를 함께 넣음 (전문 검색 FTS5 포함)
+sha2 = "0.10"
+ureq = { version = "2.12", features = ["json"] }            # 임베딩 · 리랭커 서버 호출
+libloading = "0.8"                                          # 문서 파서 DLL 을 실행할 때 불러옴
+unicode-normalization = "0.1"
+base64 = "0.22"                                          # 그림을 요청 본문에 담기
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"                                             # 처리기 묶음 끝내기
+
+[profile.release]
+lto = "thin"
+panic = "unwind"            # panic 을 잡아야 하므로 abort 로 바꾸지 말 것

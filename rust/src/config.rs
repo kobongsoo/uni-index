@@ -1,0 +1,165 @@
+//----------------------------------------------------------------------
+// 설정 — uni_open 이 받는 JSON 의 모양. 모르는 이름이 있으면 거절한다 (오타를 그냥 넘기지 않게)
+//----------------------------------------------------------------------
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub db: String,             // DB 파일 경로 (없으면 만듦)
+    pub embed: EmbedConfig,
+    #[serde(default)]
+    pub rerank: Option<RerankConfig>, // 없으면 합친 순서 그대로
+    #[serde(default)]
+    pub parser: Option<ParserConfig>, // 없으면 색인은 못 하고 검색만
+    #[serde(default = "default_extensions")]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub search: SearchConfig,
+    #[serde(default)]
+    pub media: Option<MediaConfig>, // 없으면 문서만 (1단계와 같음)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaConfig {
+    pub embed: EmbedConfig,     // 그림 벡터 서버. model 에는 판까지 적음 'embeddinggemma-2@f9972ac2'
+    pub worker: WorkerConfig,
+    #[serde(default = "default_media_extensions")]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub av: Option<AvConfig>,   // 없으면 음성 · 동영상은 색인하지 않음
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvConfig {
+    pub worker: WorkerConfig,   // ['…/python', '…/uni_av_worker.py', '--ffmpeg', '…/ffmpeg']
+    pub transcribe: TranscribeConfig,
+    #[serde(default = "default_av_extensions")]
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscribeConfig {
+    pub url: String,            // 'http://127.0.0.1:8092/v1/audio/transcriptions'
+    pub model: String,
+    #[serde(default)]
+    pub language: String,       // 'ko'. 비우면 서버가 소리 조각마다 알아냄
+    #[serde(default = "default_transcribe_timeout")]
+    pub timeout_sec: f64,       // 소리 조각 하나(30초 안쪽)를 받아쓰는 시간 상한
+    #[serde(default = "default_rerank_retries")]
+    pub retries: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    pub command: Vec<String>,   // ['…/python', '…/uni_media_worker.py']
+    #[serde(default = "default_worker_timeout")]
+    pub timeout_sec: f64,       // 파일 하나의 시간 상한
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedConfig {
+    pub url: String,            // 'http://127.0.0.1:18002/v1/embeddings'
+    pub model: String,
+    pub dim: usize,
+    #[serde(default = "default_batch")]
+    pub batch: usize,
+    #[serde(default = "default_embed_timeout")]
+    pub timeout_sec: f64,
+    #[serde(default = "default_embed_retries")]
+    pub retries: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankConfig {
+    pub url: String,            // 'http://127.0.0.1:18003/v1/rerank'
+    pub model: String,
+    #[serde(default = "default_rerank_timeout")]
+    pub timeout_sec: f64,
+    #[serde(default = "default_rerank_retries")]
+    pub retries: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParserConfig {
+    pub lib_path: String,       // struct_docparse 라이브러리 파일
+    pub min_version: String,    // '0.7.0'
+    pub chunk: Value,           // 청킹 옵션 (파서에 그대로 넘김)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SearchConfig {
+    pub branch_limit: usize,    // 벡터 · 전문 갈래마다 가져올 수
+    pub rrf_k: f64,             // 순위 합치기 상수 (클수록 1등과 2등의 차이가 작아짐)
+    pub candidates: usize,      // 리랭커에 넣을 수
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        SearchConfig { branch_limit: 30, rrf_k: 60.0, candidates: 30 }
+    }
+}
+
+fn default_extensions() -> Vec<String> {
+    [".pdf", ".doc", ".docx", ".hwp", ".hwpx", ".ppt", ".pptx", ".xls", ".xlsx", ".txt", ".md", ".html"]
+        .map(String::from).to_vec()
+}
+fn default_media_extensions() -> Vec<String> {
+    [".dxf", ".dwg", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"].map(String::from).to_vec()
+}
+fn default_av_extensions() -> Vec<String> {
+    [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".amr"]
+        .map(String::from).to_vec()
+}
+fn default_transcribe_timeout() -> f64 { 120.0 }
+fn default_worker_timeout() -> f64 { 120.0 }
+fn default_batch() -> usize { 32 }
+fn default_embed_timeout() -> f64 { 120.0 }
+fn default_embed_retries() -> u32 { 3 }
+fn default_rerank_timeout() -> f64 { 30.0 }
+fn default_rerank_retries() -> u32 { 2 }
+
+impl Config {
+    // 값이 쓸 수 있는지 확인 (틀렸으면 이유)
+    pub fn check(&self) -> Result<(), String> {
+        if self.db.trim().is_empty() {
+            return Err("db 가 비어 있음".into());
+        }
+        if self.embed.dim == 0 || self.embed.batch == 0 {
+            return Err("embed.dim · embed.batch 는 1 이상".into());
+        }
+        let mut timeouts = vec![self.embed.timeout_sec];
+        if let Some(media) = &self.media {
+            if media.embed.dim == 0 || media.embed.batch == 0 {
+                return Err("media.embed.dim · batch 는 1 이상".into());
+            }
+            if media.worker.command.is_empty() {
+                return Err("media.worker.command 가 비어 있음".into());
+            }
+            timeouts.extend([media.embed.timeout_sec, media.worker.timeout_sec]);
+            if let Some(av) = &media.av {
+                if av.worker.command.is_empty() || av.transcribe.url.trim().is_empty() || av.transcribe.model.trim().is_empty() {
+                    return Err("media.av 의 worker.command · transcribe.url · model 이 있어야 함".into());
+                }
+                timeouts.extend([av.worker.timeout_sec, av.transcribe.timeout_sec]);
+            }
+        }
+        timeouts.extend(self.rerank.as_ref().map(|rerank| rerank.timeout_sec));
+        if timeouts.iter().any(|seconds| !(0.001..=86400.0).contains(seconds)) {
+            return Err("timeout_sec 는 0보다 크고 86400 이하".into());
+        }
+        if self.search.branch_limit == 0 || self.search.candidates == 0 || self.search.rrf_k < 0.0 {
+            return Err("search 값은 1 이상 (rrf_k 는 0 이상)".into());
+        }
+        Ok(())
+    }
+}

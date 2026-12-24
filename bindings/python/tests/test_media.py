@@ -1,0 +1,260 @@
+#----------------------------------------------------------------------
+# 이미지 · 도면 시험 (2단계) — 실제 파서 · 실제 SQLite, 처리기와 임베딩 서버는 가짜
+# - 실행 : python -m pytest bindings/python/tests
+# - 진짜 처리기의 시험은 worker/tests 에 있다
+#----------------------------------------------------------------------
+import base64
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from test_uni_index import DIM, fake_vector, make_index, run_index, server          # noqa: F401 (pytest 가 씀)
+from uni_index import UniIndexError
+
+WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_worker.py")
+MEDIA_DIM = 48
+
+
+# 그림 바이트를 글로 보고 벡터를 만드는 가짜 매체 서버 (글 서버와 차원이 다름)
+class FakeMediaServer:
+
+    def __init__(self):
+        self.status = 200
+        self.bodies:list = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.bodies.append(body)
+                rows:list = []
+                for index, item in enumerate(body["input"]):
+                    text = item["text"] if "text" in item else base64.b64decode(item["image"]).decode("utf-8")
+                    rows.append({"index": index, "embedding": fake_vector(text)[:MEDIA_DIM]})
+                data = json.dumps({"data": rows}).encode()
+                self.send_response(outer.status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_args):
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f'http://127.0.0.1:{self.http.server_port}/v1/embeddings'
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def media_server():
+    fake = FakeMediaServer()
+    yield fake
+    fake.http.shutdown()
+    fake.http.server_close()
+
+
+@pytest.fixture
+def worker_log(tmp_path, monkeypatch):
+    path = tmp_path / "처리기.log"
+    monkeypatch.setenv("FAKE_WORKER_LOG", str(path))
+    return path
+
+
+@pytest.fixture
+def make_media(make_index, media_server, worker_log):                               # noqa: F811
+    def make(model:str="gemma@1", timeout_sec:float=20, **changes):
+        media = {"embed": {"url": media_server.url, "model": model, "dim": MEDIA_DIM, "retries": 1},
+                 "worker": {"command": [sys.executable, WORKER], "timeout_sec": timeout_sec}}
+        return make_index(media=media, **changes)
+    return make
+
+
+@pytest.fixture
+def folder(tmp_path):
+    folder = tmp_path / "자료"
+    folder.mkdir()
+    (folder / "펌프.dxf").write_text("ok 원심펌프 조립도 축 임펠러 케이싱", encoding="utf-8")
+    (folder / "창고.dxf").write_text("ok 물류창고 배치도 선반 지게차 통로", encoding="utf-8")
+    (folder / "사진.png").write_text("ok 바닷가 노을 갈매기 사진", encoding="utf-8")
+    (folder / "규정.md").write_text("# 규정\n\n숙박비 한도는 하루 십만원이다.\n", encoding="utf-8")
+    return folder
+
+
+def by_file(index, path, groups=("all",), **options)->dict:
+    return index.call("search_by_file", {"path": str(path), "groups": list(groups), **options})
+
+
+def assert_no_temp_left(worker_log):
+    folders = worker_log.read_text(encoding="utf-8").split("\n")[:-1]
+    assert len(folders) > 0
+    for path in folders:
+        assert not os.path.exists(path), f'임시 폴더가 남음:{path}'
+
+
+#----------------------------------------------------------------------
+# 색인과 글로 찾기
+#----------------------------------------------------------------------
+def test_media_index_and_separate_results(make_media, folder, worker_log):
+    index = make_media()
+    report = run_index(index, folder)
+    assert (report["added"], report["images"], report["failed"]) == (4, 3, [])
+    kinds = {document["title"]: document["kind"] for document in index.call("list_documents")["documents"]}
+    assert kinds == {"펌프": "cad", "창고": "cad", "사진": "image", "규정": "document"}
+
+    # 도면 글자는 글 검색에도, 모습이 비슷한 것은 따로
+    result = index.call("search", {"query": "원심펌프 임펠러", "groups": ["all"], "media_top_k": 2})
+    assert result["hits"][0]["title"] == "펌프" and result["hits"][0]["kind"] == "cad"
+    assert result["media_hits"][0]["title"] == "펌프" and len(result["media_hits"]) == 2
+    assert result["media_hits"][0]["path"].endswith("펌프.dxf") and result["media_hits"][0]["has_preview"]
+    # 달라고 하지 않으면 매체 모델을 부르지 않음
+    result = index.call("search", {"query": "원심펌프", "groups": ["all"]})
+    assert result["media_hits"] == [] and "media" not in result["timings_ms"]
+    # 종류를 정하면 글 결과도 그 종류만
+    result = index.call("search", {"query": "숙박비 한도", "groups": ["all"], "kinds": ["cad", "image"], "media_top_k": 3})
+    assert {hit["kind"] for hit in result["hits"] + result["media_hits"]} == {"cad", "image"}
+    # 글을 읽지 못한 그림도 파일 이름으로 찾음
+    assert any(hit["title"] == "사진" for hit in index.call("search", {"query": "사진", "groups": ["all"]})["hits"])
+    # 두 번째에는 처리기를 띄우지 않음
+    calls = len(worker_log.read_text(encoding="utf-8").split("\n"))
+    assert run_index(index, folder)["skipped"] == 4
+    assert len(worker_log.read_text(encoding="utf-8").split("\n")) == calls
+    assert_no_temp_left(worker_log)
+
+
+def test_media_server_down_keeps_text_results(make_media, media_server, folder):
+    index = make_media()
+    run_index(index, folder)
+    media_server.status = 500
+    result = index.call("search", {"query": "원심펌프", "groups": ["all"], "media_top_k": 3})
+    assert result["status"] == "degraded" and result["degraded"] == ["media"]
+    assert result["hits"][0]["title"] == "펌프" and result["media_hits"] == []
+    # 색인은 서버 문제로 멈추고, 앞서 색인한 것은 그대로
+    assert "embed" in run_index(index, folder, force=True)["stopped"]
+    assert len(index.call("list_documents")["documents"]) == 4
+
+
+#----------------------------------------------------------------------
+# 그림으로 찾기
+#----------------------------------------------------------------------
+def test_search_by_file(make_media, media_server, folder, tmp_path, worker_log):
+    index = make_media()
+    run_index(index, folder)
+    question = tmp_path / "질문.png"
+    question.write_text("ok 원심펌프 조립도 축 임펠러", encoding="utf-8")
+    before = index.call("status")
+    result = by_file(index, question)
+    assert result["status"] == "ok" and result["hits"][0]["title"] == "펌프"
+    scores = [hit["score"] for hit in result["hits"]]
+    assert scores == sorted(scores, reverse=True) and len(scores) == 3
+    assert [hit["kind"] for hit in by_file(index, question, kinds=["image"])["hits"]] == ["image"]
+    assert media_server.bodies[-1]["task"] == "document"        # 색인한 그림과 같은 방식
+    # 질문은 남지 않음 (FR-014)
+    assert index.call("status") == before
+    assert_no_temp_left(worker_log)
+
+
+def test_search_by_file_hides_other_groups(make_media, folder, tmp_path):
+    (folder / "비밀.dxf").write_text("ok 유도탄 발사포대 배치도", encoding="utf-8")
+    index = make_media()
+    run_index(index, folder / "비밀.dxf", groups=["보안"])
+    run_index(index, folder / "펌프.dxf", groups=["all"])
+    question = tmp_path / "질문.dxf"
+    question.write_text("ok 유도탄 발사포대 배치도", encoding="utf-8")
+    secret = by_file(index, question, groups=["보안"])["hits"]
+    assert [hit["title"] for hit in secret] == ["비밀"] and secret[0]["score"] > 0.99
+    assert [hit["title"] for hit in by_file(index, question)["hits"]] == ["펌프"]
+    result = index.call("search", {"query": "유도탄 발사포대", "groups": ["all"], "media_top_k": 5})
+    assert "비밀" not in json.dumps(result, ensure_ascii=False)
+    # 미리보기도 권한을 봄. 없는 번호와 볼 수 없는 번호의 답이 같음
+    media_id = secret[0]["media_id"]
+    shown = index.call("get_preview", {"media_id": media_id, "groups": ["보안"]})
+    assert "유도탄" in base64.b64decode(shown["data"]).decode("utf-8")
+    assert index.call("get_preview", {"media_id": media_id, "groups": ["all"]}) == {"state": "not_found"}
+    assert index.call("get_preview", {"media_id": 99999, "groups": ["all"]}) == {"state": "not_found"}
+    # 볼 수 있는 것이 없음
+    assert by_file(index, question, groups=[])["status"] == "no_media"
+
+
+def test_other_model_is_not_compared(make_media, folder, tmp_path):
+    index = make_media(model="gemma@1")
+    run_index(index, folder)
+    newer = make_media(model="gemma@2")                         # 이름은 같고 판만 다름
+    result = by_file(newer, folder / "펌프.dxf")
+    assert (result["status"], result["degraded"], result["hits"]) == ("degraded", ["stale_media"], [])
+    # 문서는 그대로 두고 매체만 다시 색인
+    report = run_index(newer, folder)
+    assert (report["updated"], report["skipped"]) == (3, 1)
+    assert by_file(newer, folder / "펌프.dxf")["hits"][0]["title"] == "펌프"
+
+
+def test_many_pages_give_one_hit(make_media, folder, tmp_path):
+    (folder / "여러장.tiff").write_text("two 첫째 장 표지---둘째 장 원심펌프 조립도", encoding="utf-8")
+    index = make_media()
+    run_index(index, folder)
+    question = tmp_path / "질문.png"
+    question.write_text("둘째 장 원심펌프 조립도", encoding="utf-8")
+    hits = by_file(index, question)["hits"]
+    assert hits[0]["title"] == "여러장" and hits[0]["page"] == 2
+    assert [hit["title"] for hit in hits].count("여러장") == 1
+
+
+#----------------------------------------------------------------------
+# 잘못된 파일 · 처리기
+#----------------------------------------------------------------------
+def test_broken_files_do_not_stop_indexing(make_media, folder, worker_log):
+    (folder / "가_죽음.dxf").write_text("die", encoding="utf-8")
+    (folder / "나_멈춤.dxf").write_text("sleep", encoding="utf-8")
+    (folder / "다_탈출.dxf").write_text("escape", encoding="utf-8")
+    index = make_media(timeout_sec=1.5)
+    start_time = time.time()
+    report = run_index(index, folder)
+    assert report["added"] == 4 and report["stopped"] == "" and time.time() - start_time < 15
+    reasons = {os.path.basename(failure["path"]): failure["reason"] for failure in report["failed"]}
+    assert "처리기 안에서 난 오류" in reasons["가_죽음.dxf"]
+    assert "시간 상한" in reasons["나_멈춤.dxf"]
+    assert "이름이 잘못됨" in reasons["다_탈출.dxf"]
+    assert_no_temp_left(worker_log)
+    # 처리기가 띄운 프로그램까지 끝났는지
+    child_pid = int((worker_log.parent / (worker_log.name + ".pid")).read_text(encoding="utf-8"))
+    if sys.platform != "win32":
+        time.sleep(0.2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+
+def test_missing_worker_and_wrong_input(make_media, make_index, media_server, folder, tmp_path):   # noqa: F811
+    broken = {"embed": {"url": media_server.url, "model": "m", "dim": MEDIA_DIM}, "worker": {"command": ["/없는/처리기"]}}
+    assert "처리기를 실행할 수 없음" in run_index(make_index(media=broken), folder)["stopped"]
+    with pytest.raises(UniIndexError):
+        make_index(media={**broken, "worker": {"command": []}})
+    index = make_media()
+    with pytest.raises(UniIndexError, match="지원하지 않는 형식"):
+        by_file(index, folder / "규정.md")
+    with pytest.raises(UniIndexError, match="파일 없음"):
+        by_file(index, folder / "없음.png")
+    with pytest.raises(UniIndexError, match="media 가 없어"):
+        by_file(make_index(), folder / "펌프.dxf")
+
+
+#----------------------------------------------------------------------
+# 1단계에서 만든 DB 파일
+#----------------------------------------------------------------------
+def test_opens_stage1_database(make_media, make_index, folder, tmp_path):           # noqa: F811
+    old = make_index()
+    run_index(old, folder)                                      # media 설정이 없으면 문서만
+    assert [document["title"] for document in old.call("list_documents")["documents"]] == ["규정"]
+    old.close()
+    db = sqlite3.connect(tmp_path / "색인" / "시험.db")
+    db.executescript("ALTER TABLE media_vectors DROP COLUMN label; ALTER TABLE media_vectors DROP COLUMN preview; PRAGMA user_version = 1;")
+    db.close()
+    index = make_media()
+    assert index.call("search", {"query": "숙박비", "groups": ["all"]})["hits"][0]["title"] == "규정"
+    assert by_file(index, folder / "펌프.dxf")["status"] == "no_media"
+    report = run_index(index, folder)
+    assert (report["added"], report["skipped"]) == (3, 1)

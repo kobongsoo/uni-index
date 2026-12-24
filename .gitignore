@@ -1,0 +1,26 @@
+# macOS · 파이썬 · Rust
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.venv_worker/
+*.egg-info/
+target/
+
+# 모델 파일 (크고, 각자 받음)
+/models/
+
+# 시험 자료 · 색인 · 측정 결과 => 회사 문서와 거기서 나온 답이 들어 있어 저장소에 담지 않는다
+/eval/data/
+/eval/stage*/data/*
+!/eval/stage3/data/
+/eval/stage3/data/*
+!/eval/stage3/data/scripts.txt
+/eval/runs/
+/eval/stage*/runs/
+/eval/servers.env
+*.log
+*.db
+*.db-wal
+*.db-shm

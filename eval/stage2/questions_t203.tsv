@@ -1,0 +1,42 @@
+content	cad_003	차기 전차 포탑 링 직경이 나온 도면
+content	cad_005	활주로 길이와 전투기 격납고 배치
+content	cad_007	35mm 방공포 진지 구축도
+content	cad_009	지대공 유도탄 동체 조립체
+content	cad_018	물류 드론 프레임 조립체
+content	cad_019	ACME Robotics 그리퍼 시제품
+content	cad_020	표제란 쓰는 법 교육용 예제
+content	cad_022	자동 장전 장치가 분당 10발인 자주포 포탑
+content	cad_026	아직 발표 안 한 스마트 스피커 시제품
+content	cad_028	전기 주전자 외형
+content	cad_029	구청에서 주민 공람하는 아파트 단지 배치도
+content	cad_031	포탄 폭약 충전 라인이 있는 화학 공장
+content	vid_000	국군의 날 시가 행진 보도 자료
+content	vid_005	새벽 4시 서부전선 진지 이동 작전 설명
+content	vid_009,aud_002	고객 주민등록번호와 계좌번호를 불러 주는 녹음
+content	vid_012	구축함 순항미사일 발사 훈련 출항 시간
+content	vid_027	직원 비상연락망 화면
+content	vid_028	배터리 양극재 니켈 비율과 에너지 밀도
+content	aud_009	신규 직원 집 주소와 휴대전화 번호
+look	cad_000	큰 원 안에 작은 원 여섯 개가 둘러 있는 배치도
+look	cad_005	반원이 한 줄로 늘어선 도면
+look	cad_006	끝이 뾰족하고 옆으로 긴 통 모양 도면
+look	cad_008	네모난 층이 세 겹으로 쌓인 단면도
+look	cad_021	네모 상자 위에 반원이 얹힌 외형도
+look	cad_024	큰 원 안에 작은 원이 든 동그란 부품 도면
+look	cad_012	네모 칸 일곱 개가 가로로 이어진 배치도
+look	cad_038,cad_039,cad_040	꺾인 선 옆에 글자가 비스듬히 적힌 도면
+look	cad_041	삼각형과 네모와 동그라미가 하나씩 있는 도면
+look	cad_047	기울어진 네모 안에 또 네모가 들어 있는 도형
+look	cad_048	안이 까맣게 칠해진 구름 같은 모양 두 개
+look	cad_034	검게 칠해진 큰 네모 두 개
+look	cad_052	양쪽 끝이 갈라져 뼈다귀처럼 생긴 부품
+look	cad_054	판을 접어 만든 받침 모양 3D 부품
+look	cad_059	가운데가 네모나게 뚫린 테두리 틀 부품
+look	cad_069	길쭉한 네모 막대 3D 모델
+look	cad_065	건물 벽 단면처럼 층층이 꺾인 3D 모형
+look	vid_023	해골 갈비뼈를 단순하게 그린 그림
+look	vid_024	소용돌이 지문 무늬 그림
+look	vid_032	빛이 반사되는 무지갯빛 반도체 판 사진
+look	vid_002	토끼 귀 머리띠를 한 여자가 나오는 영상
+look	vid_008,vid_012	잠수함과 군함이 함께 있는 바다 그림
+look	vid_001	빨간 안감 점퍼를 입은 남자가 말하는 영상
