@@ -29,4 +29,6 @@
 - [x] T205 deepagent 도구 `find_media` · `find_similar` (기본 꺼짐), 진짜 라이브러리로 다시 측정 → [보고서](../../report/UNI-INDEX_2단계_그림찾기_보고서_20261224.md)
 - [x] T301 음성 · 동영상 (시간 위치) ([설계](design_3단계.md)). 구현 · 연결 · 측정 끝, SC-004 미달 → [보고서](../../report/UNI-INDEX_3단계_음성동영상_보고서_20261224.md)
 - [ ] T302 진짜 회의 녹음으로 다시 재기, 받아쓰기 모델 견주기
-- [ ] T401 캐드 3D · 세 운영체제 묶음
+- [x] T401 캐드 3D (STEP · IGES · STL) ([설계](design_4단계.md)) → [보고서](../../report/UNI-INDEX_4단계_3D캐드_묶음_보고서_20261224.md)
+- [x] T402 묶음 만드는 도구 `tools/build_bundle.py`, 맥 묶음 확인
+- [ ] T403 윈도우 · 리눅스 묶음 만들고 시험 (`.github/workflows/bundle.yml`, SC-006)

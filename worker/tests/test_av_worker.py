@@ -6,12 +6,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import wave
 
 import pytest
 
-WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uni_av_worker.py")
+from test_worker import PYTHON, WORKER_DIR
+
+WORKER = os.path.join(WORKER_DIR, "uni_av_worker.py")
 FFMPEG = os.environ.get("UNI_FFMPEG", "") or shutil.which("ffmpeg") or ""
 pytestmark = pytest.mark.skipif(FFMPEG == "", reason="ffmpeg 가 없음")
 
@@ -24,7 +25,7 @@ def make(path, *options):
 def run(path, tmp_path, ffmpeg:str=FFMPEG)->dict:
     out_dir = tmp_path / "결과"
     out_dir.mkdir()
-    result = subprocess.run([sys.executable, WORKER, "--input", str(path), "--out-dir", str(out_dir), "--ffmpeg", ffmpeg], capture_output=True, text=True)
+    result = subprocess.run([PYTHON, WORKER, "--input", str(path), "--out-dir", str(out_dir), "--ffmpeg", ffmpeg], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     return json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
 

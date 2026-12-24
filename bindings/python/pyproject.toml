@@ -4,7 +4,7 @@
 #----------------------------------------------------------------------
 [project]
 name = "uni-index"
-version = "0.3.0"
+version = "0.4.0"
 description = "UNI-INDEX 문서 색인 · 검색 라이브러리의 파이썬 연결 (표준 라이브러리만 씀)"
 requires-python = ">=3.11"
 dependencies = []

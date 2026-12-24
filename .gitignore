@@ -20,6 +20,7 @@ target/
 /eval/runs/
 /eval/stage*/runs/
 /eval/servers.env
+/dist/
 *.log
 *.db
 *.db-wal

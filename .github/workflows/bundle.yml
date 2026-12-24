@@ -1,0 +1,140 @@
+# ------------------------------------------------------------------
+# 세 운영체제 묶음 만들고 시험하기 (수동 실행)
+# - 실행 : Actions → bundle → Run workflow   또는   gh workflow run bundle.yml
+# - 순서 : 라이브러리 빌드 → Rust 시험 → 묶음 → 한글 · 빈칸이 있는 폴더에 풀기 → 푼 것으로 시험
+# - 결과 : 묶음 압축 파일은 아티팩트로 남긴다 (7일). 릴리스에 올리는 일은 사람이 한다
+# - 주의 : 리눅스 라이브러리는 오래된 배포판에서도 돌게 manylinux_2_28(glibc 2.28) 안에서 빌드한다
+# ------------------------------------------------------------------
+name: bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHON_VERSION: "3.12.16"
+  PARSER: struct_docparse-0.7.0-1feb569
+  PARSER_TAG: v0.7.0
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            system: macos-arm64
+            archive: tgz
+            library: libuni_index.dylib
+            parser_library: libstruct_docparse.dylib
+            python: bin/python3.12
+            parser_sha256: b79235e8519315a5a387bcd96ae31da5f4a87d6b42baa9afb16080b4e0d986c6
+          - os: windows-2022
+            system: windows-x64
+            archive: zip
+            library: uni_index.dll
+            parser_library: struct_docparse.dll
+            python: python.exe
+            parser_sha256: 4b6c4d7b4017bacdccd31cf4f9e3f95a2f615bf0fe4e86ce0fd5bdc2cb3862a0
+          - os: ubuntu-22.04
+            system: linux-x64
+            archive: tgz
+            library: libuni_index.so
+            parser_library: libstruct_docparse.so
+            python: bin/python3.12
+            parser_sha256: 181f31b07e5d2a1acb88c8fb7a0356f8a64407383469cd8084b7916777740015
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 문서 파서 받기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$PARSER_TAG" -R kobongsoo/Struct-DocParse-OCR-rust -p "$PARSER-${{ matrix.system }}.${{ matrix.archive }}" -D parser
+          cd parser
+          echo "${{ matrix.parser_sha256 }}  $PARSER-${{ matrix.system }}.${{ matrix.archive }}" > sums.txt
+          if command -v sha256sum > /dev/null; then sha256sum -c sums.txt; else shasum -a 256 -c sums.txt; fi
+          if [ "${{ matrix.archive }}" = zip ]; then 7z x -y "$PARSER-${{ matrix.system }}.zip" > /dev/null; else tar xzf "$PARSER-${{ matrix.system }}.tgz"; fi
+          ls
+
+      - name: 라이브러리 빌드 (리눅스)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work/rust quay.io/pypa/manylinux_2_28_x86_64 bash -c '
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > /dev/null 2>&1
+            . "$HOME/.cargo/env" && cargo build --release --locked && chmod -R a+rwX target'
+          objdump -T rust/target/release/libuni_index.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+
+      - name: 라이브러리 빌드
+        if: runner.os != 'Linux'
+        run: cd rust && cargo build --release --locked
+
+      - name: Rust 시험
+        run: cd rust && cargo test --locked --target-dir target-test
+
+      - name: 묶음 만들기
+        run: |
+          python3 -m pip install --quiet --break-system-packages uv || python -m pip install --quiet uv
+          uv python install "$PYTHON_VERSION"
+          program=$(uv python find --managed-python "$PYTHON_VERSION")
+          home=$("$program" -c "import sys; print(sys.base_prefix)")
+          "$program" tools/build_bundle.py --parser "parser/$PARSER-${{ matrix.system }}" --python-home "$home"
+
+      - name: 옮긴 자리에 풀기
+        run: |
+          mkdir -p "moved/옮긴 곳"
+          cd "moved/옮긴 곳"
+          for file in ../../dist/*.${{ matrix.archive }}; do
+            if [ "${{ matrix.archive }}" = zip ]; then 7z x -y "$file" > /dev/null; else tar xzf "$file"; fi
+          done
+          mkdir 묶음
+          # 매체 묶음은 가벼운 묶음 위에 겹쳐 풂
+          for folder in uni_index-[0-9]* uni_index-media-*; do cp -R "$folder/." 묶음/; rm -rf "$folder"; done
+          ls 묶음
+
+      - name: 푼 묶음으로 시험
+        run: |
+          uv venv --quiet --python "$PYTHON_VERSION" .venv
+          if [ "$RUNNER_OS" = Windows ]; then program=.venv/Scripts/python.exe; else program=.venv/bin/python; fi
+          uv pip install --quiet --python "$program" pytest imageio-ffmpeg -r worker/requirements.txt ./bindings/python
+          bundle=$("$program" -c "import os; print(os.path.abspath('moved/옮긴 곳/묶음'))")
+          export UNI_TEST_LIB="$bundle/lib/${{ matrix.library }}"
+          export UNI_TEST_PARSER="$bundle/parser/lib/${{ matrix.parser_library }}"
+          export UNI_TEST_WORKER_DIR="$bundle/media/worker"
+          export UNI_TEST_WORKER_PYTHON="$bundle/media/python/${{ matrix.python }}"
+          export UNI_FFMPEG=$("$program" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+          "$program" -m pytest -rs worker/tests
+          "$program" -m pytest -rs bindings/python/tests
+
+      - name: 아무것도 깔지 않은 리눅스에서 (데비안 12)
+        if: runner.os == 'Linux'
+        run: |
+          printf 'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 9 0 0\nvertex 0 9 0\nendloop\nendfacet\nendsolid\n' > moved/a.stl
+          cat > moved/check.sh <<'SH'
+          media="/m/옮긴 곳/묶음/media"
+          "$media/python/bin/python3.12" "$media/worker/uni_media_worker.py" --input /m/a.stl --out-dir /tmp && head -c 200 /tmp/result.json && echo
+          "$media/python/bin/python3.12" -c "import OCP.STEPControl" && echo "STEP 읽기 준비됨" && exit 0
+          apt-get update -qq && apt-get install -y -qq binutils > /dev/null 2>&1
+          find "$media" -name '*.so*' -exec ldd {} + 2>/dev/null | grep 'not found' | sort -u
+          apt-get install -y -qq libgl1 libx11-6 > /dev/null 2>&1
+          "$media/python/bin/python3.12" -c "import OCP.STEPControl" && echo "libgl1 libx11-6 을 깔면 STEP 읽기 준비됨"
+          SH
+          docker run --rm -e LANG=C.UTF-8 -v "$PWD/moved:/m" debian:bookworm-slim bash /m/check.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uni_index-${{ matrix.system }}
+          path: |
+            dist/*.tgz
+            dist/*.zip
+          compression-level: 0
+          retention-days: 7

@@ -89,7 +89,7 @@ pub struct Hit {
     pub text: String,
     pub body_hash: String,
     pub tokens: i64,
-    pub kind: String, // 'document' | 'image' | 'cad' | 'audio' | 'video'
+    pub kind: String, // 'document' | 'image' | 'cad' | 'cad3d' | 'audio' | 'video'
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,
     pub score: f64,
@@ -141,7 +141,8 @@ pub struct MediaHit {
 
 #[derive(Debug, Default)]
 pub struct MediaFound {
-    pub hits: Vec<MediaHit>,
+    pub hits: Vec<MediaHit>,       // 도면 · 사진 · 장면
+    pub model_hits: Vec<MediaHit>, // 3D 캐드
     pub documents: usize, // 볼 수 있는 매체 문서 수 (못 견준 것 포함)
     pub is_stale: bool,   // 다른 모델 · 판의 벡터라 견주지 못한 것이 있음
 }
@@ -575,6 +576,7 @@ impl Store {
 
     //------------------------------------------------------------------
     // 매체 찾기 => 볼 수 있는 문서의 그림 벡터만 견주고, 문서마다 가장 비슷한 그림 하나를 남긴다
+    // => 3D 캐드(model_hits)는 따로 앞 limit 개. 한 줄로 세우면 음영 그림끼리 가까워 도면을 밀어냄 (4단계 측정)
     // -in : questions = 질문 벡터들 (여러 장이면 가장 비슷한 것으로), model = 질문 벡터를 만든 모델과 판
     // -option : kinds = ['cad'] 이면 도면만
     //------------------------------------------------------------------
@@ -583,11 +585,12 @@ impl Store {
         let mut connection = lock(&self.reader);
         let transaction = connection.transaction()?;
         let mut found = MediaFound::default();
-        let mut scored: Vec<(i64, f64)> = Vec::new();
+        let mut flat: Vec<(i64, f64)> = Vec::new(); // 도면 · 사진 · 장면
+        let mut models: Vec<(i64, f64)> = Vec::new(); // 3D 캐드
         {
             // 1) 볼 수 있는 매체 문서 (문서 하나의 그림은 늘 같은 모델로 함께 저장됨)
             let mut statement = transaction.prepare_cached(
-                "SELECT d.doc_id, d.version, m.model, m.model_revision FROM documents d
+                "SELECT d.doc_id, d.version, m.model, m.model_revision, d.kind = 'cad3d' FROM documents d
                  JOIN media_vectors m ON m.id = (SELECT MIN(id) FROM media_vectors WHERE doc_id = d.doc_id)
                  WHERE d.doc_id IN (SELECT doc_id FROM doc_groups WHERE value IN (SELECT value FROM json_each(?1)))
                    AND (?2 IS NULL OR d.kind IN (SELECT value FROM json_each(?2)))")?;
@@ -612,21 +615,24 @@ impl Store {
                         }
                     }
                 }
-                scored.extend(best);
+                let is_model: bool = row.get(4)?;
+                if is_model { models.extend(best) } else { flat.extend(best) }
             }
 
-            // 3) 앞 limit 개
-            scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            scored.truncate(limit);
+            // 3) 각각 앞 limit 개
             let mut statement = transaction.prepare_cached(
                 "SELECT m.id, m.doc_id, d.title, d.path, d.kind, d.format, m.page, m.label, m.start_ms, m.end_ms, length(m.preview) > 0
                  FROM media_vectors m JOIN documents d ON d.doc_id = m.doc_id WHERE m.id = ?1")?;
-            for (row_id, score) in &scored {
-                found.hits.push(statement.query_row([row_id], |row| Ok(MediaHit {
-                    media_id: row.get(0)?, doc_id: row.get(1)?, title: row.get(2)?, path: row.get(3)?, kind: row.get(4)?,
-                    format: row.get(5)?, page: row.get(6)?, label: row.get(7)?, start_ms: row.get(8)?, end_ms: row.get(9)?,
-                    has_preview: row.get(10)?, score: *score,
-                }))?);
+            for (scored, hits) in [(&mut flat, &mut found.hits), (&mut models, &mut found.model_hits)] {
+                scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                scored.truncate(limit);
+                for (row_id, score) in scored.iter() {
+                    hits.push(statement.query_row([row_id], |row| Ok(MediaHit {
+                        media_id: row.get(0)?, doc_id: row.get(1)?, title: row.get(2)?, path: row.get(3)?, kind: row.get(4)?,
+                        format: row.get(5)?, page: row.get(6)?, label: row.get(7)?, start_ms: row.get(8)?, end_ms: row.get(9)?,
+                        has_preview: row.get(10)?, score: *score,
+                    }))?);
+                }
             }
         }
         transaction.commit()?;

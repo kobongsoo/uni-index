@@ -58,7 +58,8 @@ for number, picture in enumerate(pictures, start=1):
     images.append({"file": f'{number}.png', "preview": f'{number}.jpg', "label": "Model", "page": number})
 if order == "escape":
     images[0]["file"] = "../밖.png"
-result = {"kind": "cad" if path.endswith(".dxf") else "image", "format": os.path.splitext(path)[1][1:],
-          "texts": [content] if path.endswith(".dxf") else [], "images": images, "warnings": [], "error": ""}
+is_model = path.lower().endswith((".step", ".stp", ".stl"))
+result = {"kind": "cad3d" if is_model else "cad" if path.endswith(".dxf") else "image", "format": os.path.splitext(path)[1][1:],
+          "texts": [content] if path.endswith(".dxf") or is_model else [], "images": images, "warnings": [], "error": ""}
 with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
     json.dump(result, f)

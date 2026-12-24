@@ -1,0 +1,7 @@
+# 매체 처리기(worker/)가 쓰는 파이썬 묶음 — 시험한 판으로 고정. 파이썬 3.12
+# 이미지만 : pillow · 도면까지 : + ezdxf matplotlib · 음성 · 동영상 : + numpy (그리고 ffmpeg 프로그램) · 3D 캐드 : + cadquery-ocp
+pillow==13.0.0
+numpy==2.5.5
+ezdxf==1.4.5
+matplotlib==3.11.2
+cadquery-ocp==8.0.1.1.0

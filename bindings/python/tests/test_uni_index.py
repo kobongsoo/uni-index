@@ -1,7 +1,7 @@
 #----------------------------------------------------------------------
 # UNI-INDEX 시험 — 실제 파서 · 실제 SQLite, 임베딩 · 리랭커만 가짜 서버
 # - 실행 : python -m pytest bindings/python/tests   (먼저 cargo build --release)
-# - 파서 위치 : 환경변수 UNI_TEST_PARSER · UNI_TEST_TOKENIZER (없으면 아래 기본 위치, 그것도 없으면 건너뜀)
+# - 위치 : 환경변수 UNI_TEST_PARSER(파서 라이브러리) · UNI_TEST_LIB(이 라이브러리). 없으면 아래 기본 위치. 파서가 없으면 건너뜀
 #----------------------------------------------------------------------
 import hashlib
 import json
@@ -20,13 +20,13 @@ from uni_index import UniIndex, UniIndexError
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 PROJECTS = os.path.dirname(ROOT)
 LIB_NAME = {"darwin": "libuni_index.dylib", "win32": "uni_index.dll"}.get(sys.platform, "libuni_index.so")
-LIB_PATH = os.path.join(ROOT, "rust", "target", "release", LIB_NAME)
+LIB_PATH = os.environ.get("UNI_TEST_LIB", os.path.join(ROOT, "rust", "target", "release", LIB_NAME))
 PARSER = os.environ.get("UNI_TEST_PARSER", os.path.join(
     PROJECTS, "Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib"))
-TOKENIZER = os.environ.get("UNI_TEST_TOKENIZER", os.path.join(PROJECTS, "deepagent/models/bge-m3-ko/tokenizer.json"))
+TOKENIZER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiny_tokenizer.json")      # 낱말 수를 세는 작은 것
 DIM = 64
 
-pytestmark = pytest.mark.skipif(not (os.path.isfile(PARSER) and os.path.isfile(TOKENIZER)), reason="파서가 없음")
+pytestmark = pytest.mark.skipif(not os.path.isfile(PARSER), reason="파서가 없음")
 
 
 # 두 글자 조각마다 한 칸을 켜는 가짜 임베딩 (같은 말이 많으면 가깝다)

@@ -26,9 +26,9 @@ pub struct SearchRequest {
     pub top_k: usize,
     pub groups: Vec<String>, // 볼 수 있는 값들. 비면 아무것도 나오지 않음
     #[serde(default)]
-    pub media_top_k: usize,  // 모습이 질문과 비슷한 그림 · 도면을 따로 몇 개 (0 = 안 찾음)
+    pub media_top_k: usize,  // 모습이 질문과 비슷한 그림 · 도면과 3D 를 각각 따로 몇 개 (0 = 안 찾음)
     #[serde(default)]
-    pub kinds: Option<Vec<String>>, // ['cad', 'image'] 이면 도면 · 이미지에서만 (없으면 모두)
+    pub kinds: Option<Vec<String>>, // ['cad', 'cad3d'] 이면 도면 · 3D 캐드에서만 (없으면 모두)
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,7 +46,8 @@ pub struct FileSearchRequest {
 pub struct FileSearchResult {
     pub status: &'static str, // ok | degraded | no_media(볼 수 있는 그림 · 도면이 없음)
     pub degraded: Vec<&'static str>,
-    pub hits: Vec<MediaHit>, // 비슷한 순. 비슷한 것이 없어도 가장 가까운 것이 나오므로 '찾았다'는 뜻이 아님
+    pub model_hits: Vec<MediaHit>, // 3D 캐드 (hits 와 따로 top_k 개)
+    pub hits: Vec<MediaHit>, // 도면 · 사진 · 장면. 비슷한 순. 비슷한 것이 없어도 가장 가까운 것이 나오므로 '찾았다'는 뜻이 아님
     pub timings_ms: HashMap<&'static str, f64>,
 }
 
@@ -65,6 +66,7 @@ pub struct SearchResult {
     pub degraded: Vec<&'static str>, // 빠진 기능 embed · rerank · stale_vectors(다시 색인해야 하는 문서 있음) · media
     pub hits: Vec<Hit>,
     pub media_hits: Vec<MediaHit>,   // 글 결과와 섞지 않는다 (섞으면 글 순위가 나빠짐)
+    pub model_hits: Vec<MediaHit>,   // 3D 캐드도 따로 (도면 · 사진을 밀어내지 않게)
     pub timings_ms: HashMap<&'static str, f64>,
 }
 
@@ -282,6 +284,7 @@ impl Engine {
                         result.degraded.push("stale_media");
                     }
                     result.media_hits = found.hits;
+                    result.model_hits = found.model_hits;
                 }
                 Err(_) => result.degraded.push("media"), // 안 되면 글 결과만
             }
@@ -311,7 +314,7 @@ impl Engine {
         if !path.is_file() {
             return Err(UniError::new(E_FILE, "file", format!("파일 없음: {}", request.path)));
         }
-        let mut result = FileSearchResult { status: "ok", degraded: Vec::new(), hits: Vec::new(), timings_ms: HashMap::new() };
+        let mut result = FileSearchResult { status: "ok", degraded: Vec::new(), hits: Vec::new(), model_hits: Vec::new(), timings_ms: HashMap::new() };
 
         // 1) 풀어서 벡터로
         let start_time = Instant::now();
@@ -331,6 +334,7 @@ impl Engine {
         let found = self.store.search_media(&vectors, &media.model, &request.groups, request.kinds.as_deref(), request.top_k)?;
         result.timings_ms.insert("search", elapsed_ms(start_time));
         result.hits = found.hits;
+        result.model_hits = found.model_hits;
         if found.documents == 0 {
             result.status = "no_media";
         } else if found.is_stale {

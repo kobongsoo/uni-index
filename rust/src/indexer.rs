@@ -3,7 +3,7 @@
 // - 안 바뀐 문서는 건너뛰므로, 중간에 멈춰도 다시 시키면 나머지부터 이어서 한다
 // - 파일 하나의 문제는 적고 넘어가고, 서버 · DB 문제면 전체를 멈춘다
 //----------------------------------------------------------------------
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::analyzer;
+use crate::config::known_media_extensions;
 use crate::engine::Engine;
 use crate::error::{Result, UniError, E_FILE};
 use crate::paths::{canonical_path, file_hash, is_same_or_under, make_doc_id, nfc, sha256_text};
@@ -54,6 +55,7 @@ pub struct IndexReport {
     pub skipped: usize,
     pub removed: usize,
     pub failed: Vec<Failure>,
+    pub unsupported: BTreeMap<String, usize>, // 처리기가 설정되지 않아 지나친 매체 {'.mp4': 2}
     pub titles: Vec<String>,
     pub chunks: usize,
     pub images: usize, // 벡터로 만든 그림 수
@@ -110,6 +112,17 @@ pub fn scan(path: &Path, extensions: &[String]) -> Vec<PathBuf> {
     files
 }
 
+// 지금 설정으로는 다루지 못하는 매체를 확장자별로 셈 (모르는 확장자는 세지 않음)
+fn count_unsupported(path: &Path, extensions: &[String]) -> BTreeMap<String, usize> {
+    let missing: Vec<String> = known_media_extensions().into_iter().filter(|extension| !extensions.contains(extension)).collect();
+    let mut counts = BTreeMap::new();
+    for file in scan(path, &missing) {
+        let extension = file.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        *counts.entry(format!(".{extension}")).or_insert(0) += 1;
+    }
+    counts
+}
+
 struct Run<'a> {
     engine: &'a Engine,
     request: &'a IndexRequest,
@@ -141,7 +154,8 @@ impl Engine {
         let start_time = Instant::now();
         let root = Path::new(&request.path);
         let files = scan(root, &self.extensions);
-        let mut report = IndexReport { path: canonical_path(&request.path), total: files.len(), ..Default::default() };
+        let mut report = IndexReport { path: canonical_path(&request.path), total: files.len(),
+                                       unsupported: count_unsupported(root, &self.extensions), ..Default::default() };
         // 폴더가 없어졌는데 prune 이면 색인을 모두 지우게 되므로, 폴더가 실제로 읽힐 때만 지운다
         let can_prune = request.prune && std::fs::read_dir(root).is_ok();
         if files.is_empty() && !can_prune {

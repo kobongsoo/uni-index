@@ -11,13 +11,16 @@ import ezdxf
 import pytest
 from PIL import Image, ImageDraw
 
-WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "uni_media_worker.py")
+# 묶음에 든 처리기 · 파이썬으로 돌려 볼 때는 환경변수로 준다
+WORKER_DIR = os.environ.get("UNI_TEST_WORKER_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+PYTHON = os.environ.get("UNI_TEST_WORKER_PYTHON", sys.executable)
+WORKER = os.path.join(WORKER_DIR, "uni_media_worker.py")
 
 
 def run(path, tmp_path, *options)->dict:
     out_dir = tmp_path / "결과"
     out_dir.mkdir(exist_ok=True)
-    result = subprocess.run([sys.executable, WORKER, "--input", str(path), "--out-dir", str(out_dir), *options], capture_output=True, text=True)
+    result = subprocess.run([PYTHON, WORKER, "--input", str(path), "--out-dir", str(out_dir), *options], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     return json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
 

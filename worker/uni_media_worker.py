@@ -1,12 +1,12 @@
 #----------------------------------------------------------------------
-# UNI-INDEX 매체 처리기 — 이미지 · 2D 도면(DXF · DWG) 하나를 글과 그림으로 풀기
-# - 설치 : pip install pillow ezdxf matplotlib       (이미지만 쓰면 pillow 만)
+# UNI-INDEX 매체 처리기 — 이미지 · 도면(DXF · DWG) · 3D 캐드(STEP · IGES · STL) 하나를 글과 그림으로 풀기
+# - 설치 : pip install pillow ezdxf matplotlib       (이미지만 쓰면 pillow 만. 3D 는 uni_cad3d.py 를 볼 것)
 # - 실행 : python uni_media_worker.py --input 도면.dxf --out-dir /임시/폴더
 #          => /임시/폴더/result.json 과 그림 파일. 라이브러리가 파일마다 새로 띄우고, 오래 걸리면 끝낸다
 # - 출처 : https://ezdxf.readthedocs.io/  (그리는 방법은 cli_decide/src/cad/cad_worker.py 를 참고)
 # - 주의 : DWG 는 바깥 변환 프로그램(--dwg2dxf)을 줬을 때만 된다. LibreDWG 는 GPL 이라 함께 넣지 않는다
 #----------------------------------------------------------------------
-# result.json : {"kind": "image" | "cad", "format": "dxf", "texts": ["…"], "error": "",
+# result.json : {"kind": "image" | "cad" | "cad3d", "format": "dxf", "texts": ["…"], "error": "",
 #                "images": [{"file": "1.png", "preview": "1.jpg", "label": "Model", "page": 1}], "warnings": []}
 #   texts 는 도면 글자만. 이미지 속 글자는 라이브러리가 문서 파서(OCR)로 읽는다
 #----------------------------------------------------------------------
@@ -19,6 +19,7 @@ import tempfile
 
 VERSION = "1"                       # 결과가 달라지게 고치면 올린다 => 색인한 매체를 다시 처리함
 CAD_EXTENSIONS = [".dxf", ".dwg"]
+CAD3D_EXTENSIONS = [".step", ".stp", ".iges", ".igs", ".stl"]
 MAX_SIDE = 1280                     # 임베딩 · OCR 에 줄 그림의 긴 변
 PREVIEW_SIDE = 480
 MAX_PIXELS = 120_000_000            # 이보다 큰 그림은 거절 (메모리 보호)
@@ -208,8 +209,12 @@ def process_cad(path:str, out_dir:str, dwg2dxf:str)->dict:
 
 
 def process(path:str, out_dir:str, dwg2dxf:str)->dict:
-    if os.path.splitext(path)[1].lower() in CAD_EXTENSIONS:
+    extension = os.path.splitext(path)[1].lower()
+    if extension in CAD_EXTENSIONS:
         return process_cad(path, out_dir, dwg2dxf)
+    if extension in CAD3D_EXTENSIONS:
+        from uni_cad3d import process_cad3d             # 무거운 라이브러리는 3D 일 때만
+        return process_cad3d(path, out_dir)
     return process_image(path, out_dir)
 
 
@@ -252,4 +257,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.modules["uni_media_worker"] = sys.modules["__main__"]     # uni_cad3d 가 같은 MediaError 를 쓰게
     sys.exit(main())

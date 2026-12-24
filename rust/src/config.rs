@@ -114,11 +114,16 @@ fn default_extensions() -> Vec<String> {
         .map(String::from).to_vec()
 }
 fn default_media_extensions() -> Vec<String> {
-    [".dxf", ".dwg", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"].map(String::from).to_vec()
+    [".dxf", ".dwg", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp",
+     ".step", ".stp", ".iges", ".igs", ".stl"].map(String::from).to_vec()
 }
 fn default_av_extensions() -> Vec<String> {
     [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".amr"]
         .map(String::from).to_vec()
+}
+// 처리기만 있으면 다룰 수 있는 매체 전부
+pub fn known_media_extensions() -> Vec<String> {
+    [default_media_extensions(), default_av_extensions()].concat()
 }
 fn default_transcribe_timeout() -> f64 { 120.0 }
 fn default_worker_timeout() -> f64 { 120.0 }

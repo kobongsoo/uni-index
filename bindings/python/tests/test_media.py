@@ -127,6 +127,41 @@ def test_media_index_and_separate_results(make_media, folder, worker_log):
     assert_no_temp_left(worker_log)
 
 
+def test_light_bundle_reports_unsupported(make_index, folder, worker_log):        # noqa: F811
+    # 처리기가 없는 설정 => 매체는 "지원 안 함"으로 알리고 문서는 색인 (US4)
+    for name in ["회의.mp4", "부품.STEP", "메모.xyz", ".숨김.mp4"]:
+        (folder / name).write_text("ok 내용", encoding="utf-8")
+    index = make_index()
+    report = run_index(index, folder)
+    assert (report["total"], report["added"], report["failed"]) == (1, 1, [])
+    assert report["unsupported"] == {".dxf": 2, ".mp4": 1, ".png": 1, ".step": 1}
+    report = run_index(index, folder / "회의.mp4")
+    assert report["unsupported"] == {".mp4": 1} and "색인할 수 있는 파일이 없음" in report["stopped"]
+    assert not worker_log.exists()
+
+
+# 3D 캐드는 도면 · 사진과 따로 나옴 => 3D 가 많아도 도면이 밀려나지 않음
+def test_cad3d_results_are_separate(make_media, folder):
+    for number, name in enumerate(["첫째 소형", "둘째 수중", "셋째 화학공정", "넷째 소방"]):
+        (folder / f'펌프{number}.STP').write_text(f'ok 원심펌프 조립도 축 임펠러 {name}', encoding="utf-8")
+    index = make_media()
+    report = run_index(index, folder)
+    assert (report["added"], report["unsupported"]) == (8, {})
+    result = by_file(index, folder / "펌프2.STP", top_k=2)
+    assert [hit["title"] for hit in result["model_hits"]][0] == "펌프2" and len(result["model_hits"]) == 2
+    assert {hit["kind"] for hit in result["model_hits"]} == {"cad3d"}
+    assert result["hits"][0]["title"] == "펌프" and len(result["hits"]) == 2
+    result = by_file(index, folder / "펌프2.STP", kinds=["cad"])
+    assert result["model_hits"] == [] and [hit["kind"] for hit in result["hits"]] == ["cad", "cad"]
+    # 말로 찾을 때도 같음. 부품 이름 같은 글은 글 결과에 함께
+    result = index.call("search", {"query": "원심펌프 임펠러", "groups": ["all"], "media_top_k": 1})
+    assert [len(result["media_hits"]), len(result["model_hits"])] == [1, 1]
+    assert {"cad", "cad3d"} <= {hit["kind"] for hit in result["hits"]}
+    # 볼 수 없는 3D 는 드러나지 않음
+    result = by_file(index, folder / "펌프2.STP", groups=["다른부서"])
+    assert (result["status"], result["hits"], result["model_hits"]) == ("no_media", [], [])
+
+
 def test_media_server_down_keeps_text_results(make_media, media_server, folder):
     index = make_media()
     run_index(index, folder)
