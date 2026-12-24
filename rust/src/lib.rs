@@ -14,6 +14,7 @@ pub mod parser;
 pub mod paths;
 pub mod remote;
 pub mod search;
+mod similar;
 pub mod store;
 
 use std::cell::RefCell;

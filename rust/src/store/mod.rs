@@ -100,7 +100,7 @@ pub struct MediaItem {
     pub end_ms: Option<i64>,
 }
 
-// 찾은 매체 하나 (문서마다 가장 비슷한 그림 하나)
+// 찾은 매체 하나
 #[derive(Debug, Clone, Serialize)]
 pub struct MediaHit {
     pub media_id: i64, // 미리보기를 부를 번호 (다시 색인하면 바뀜)
@@ -115,6 +115,21 @@ pub struct MediaHit {
     pub end_ms: Option<i64>,
     pub has_preview: bool,
     pub score: f64, // 코사인 유사도 (-1 ~ 1). 정답일 확률이 아님
+}
+
+// 찾을 범위. 모두 저장소 안에서 거르므로, 거른 뒤에도 달라는 개수를 채운다
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    pub groups: &'a [String],          // 볼 수 있는 값들. 비면 아무것도 나오지 않음
+    pub kinds: Option<&'a [String]>,   // ['cad', 'image'] 이면 그 종류에서만
+    pub doc_ids: Option<&'a [String]>, // 이 문서들 안에서만 (권한 거르기는 그대로 함께 함)
+}
+
+impl Scope<'_> {
+    // 아무것도 나올 수 없는 범위
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() || self.kinds.is_some_and(|kinds| kinds.is_empty()) || self.doc_ids.is_some_and(|doc_ids| doc_ids.is_empty())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -205,20 +220,18 @@ pub trait Store: Send + Sync {
 
     //------------------------------------------------------------------
     // 전문 검색 + 벡터 검색
-    // -in : vector = 질문 벡터 (없으면 전문 검색만), groups = 볼 수 있는 값들, limit = 갈래마다 30
-    // -option : kinds = ['cad', 'image'] 이면 그 종류에서만
+    // -in : vector = 질문 벡터 (없으면 전문 검색만), scope = 찾을 범위, limit = 갈래마다 30
     // -out: (벡터 결과, 전문 결과, stale) — stale = 다른 모델로 만든 벡터라 견주지 못한 문서가 있음
     //------------------------------------------------------------------
-    fn search(&self, question: &str, vector: Option<&[f32]>, groups: &[String], kinds: Option<&[String]>,
-              limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)>;
+    fn search(&self, question: &str, vector: Option<&[f32]>, scope: &Scope, limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)>;
 
     //------------------------------------------------------------------
-    // 매체 찾기 => 볼 수 있는 문서의 그림 벡터만 견주고, 문서마다 가장 비슷한 그림 하나를 남긴다
+    // 매체 찾기 => 볼 수 있는 문서의 그림 벡터만 견주고, 문서마다 가장 비슷한 그림 per_doc 개를 남긴다
     // => 3D 캐드(model_hits)는 따로 앞 limit 개. 한 줄로 세우면 음영 그림끼리 가까워 도면을 밀어냄 (4단계 측정)
     // -in : questions = 질문 벡터들 (여러 장이면 가장 비슷한 것으로), model = 질문 벡터를 만든 모델과 판
+    // -in : per_doc = 1 이면 문서마다 하나 (한 동영상의 여러 장면을 보려면 늘림)
     //------------------------------------------------------------------
-    fn search_media(&self, questions: &[Vec<f32>], model: &str, groups: &[String], kinds: Option<&[String]>,
-                    limit: usize) -> Result<MediaFound>;
+    fn search_media(&self, questions: &[Vec<f32>], model: &str, scope: &Scope, limit: usize, per_doc: usize) -> Result<MediaFound>;
 
     // 볼 수 있는 그림의 미리보기 (없는 번호 · 볼 수 없는 문서면 None)
     fn get_preview(&self, media_id: i64, groups: &[String]) -> Result<Option<Vec<u8>>>;

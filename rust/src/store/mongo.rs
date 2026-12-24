@@ -249,8 +249,8 @@ impl MongoBackend {
     fn prepare_search_indexes(&self, media_dim: Option<usize>) -> Result<()> {
         let text_index = doc! {"mappings": {"dynamic": false, "fields": {
             "terms": {"type": "string", "analyzer": "lucene.whitespace"},
-            "groups": {"type": "token"}, "kind": {"type": "token"}, "version": {"type": "number", "representation": "int64"}}}};
-        let filters = ["groups", "kind", "model", "version", "is_model"].map(|path| Bson::Document(doc! {"type": "filter", "path": path}));
+            "groups": {"type": "token"}, "doc_id": {"type": "token"}, "kind": {"type": "token"}, "version": {"type": "number", "representation": "int64"}}}};
+        let filters = ["groups", "kind", "model", "version", "is_model", "doc_id"].map(|path| Bson::Document(doc! {"type": "filter", "path": path}));
         let vector_index = |dim: usize| {
             let mut fields = vec![Bson::Document(doc! {"type": "vector", "path": "vector", "numDimensions": dim as i64, "similarity": "cosine"})];
             fields.extend(filters.clone());
@@ -263,8 +263,13 @@ impl MongoBackend {
         }
         let start_time = Instant::now();
         for (collection, name, kind, definition) in &wanted {
-            let has_it = self.search_indexes(collection)?.iter().any(|index| text(index, "name") == *name);
-            if !has_it {
+            let indexes = self.search_indexes(collection)?;
+            if let Some(index) = indexes.iter().find(|index| text(index, "name") == *name) {
+                // 0.5.0 이 만든 색인에는 문서 번호로 거르는 칸이 없음 => 정의만 고침 (문서는 다시 색인하지 않아도 됨)
+                if !has_doc_filter(index.get_document("latestDefinition").ok()) {
+                    collection.update_search_index(name.to_string(), definition.clone()).run()?;
+                }
+            } else {
                 let model = SearchIndexModel::builder().name(name.to_string()).definition(definition.clone()).index_type(kind.clone()).build();
                 if let Err(error) = collection.create_search_index(model).run() {
                     // 동시에 연 다른 프로그램이 먼저 만들었으면 그대로 씀
@@ -278,7 +283,7 @@ impl MongoBackend {
             loop {
                 let indexes = self.search_indexes(collection)?;
                 let index = indexes.iter().find(|index| text(index, "name") == *name);
-                if index.is_some_and(|index| index.get_bool("queryable").unwrap_or(false)) {
+                if index.is_some_and(is_ready) {
                     break;
                 }
                 if index.is_some_and(|index| text(index, "status") == "FAILED") {
@@ -312,15 +317,19 @@ impl MongoBackend {
     }
 
     fn vector_rows(&self, collection: &Collection<Doc>, vector: &[f32], filter: &Filter, limit: usize) -> Result<Vec<Doc>> {
-        let mut wanted = doc! {"groups": {"$in": filter.groups.to_vec()}, "model": filter.model};
-        if let Some(kinds) = filter.kinds {
+        let mut wanted = doc! {"groups": {"$in": filter.scope.groups.to_vec()}, "model": filter.model};
+        if let Some(kinds) = filter.scope.kinds {
             wanted.insert("kind", doc! {"$in": kinds.to_vec()});
+        }
+        if let Some(doc_ids) = filter.scope.doc_ids {
+            wanted.insert("doc_id", doc! {"$in": doc_ids.to_vec()});
         }
         if let Some(is_model) = filter.is_model {
             wanted.insert("is_model", is_model);
         }
+        let is_exact = self.config.exact || filter.scope.doc_ids.is_some(); // 문서를 정했으면 견줄 것이 적으므로 모두 견줌
         let mut rows = self.rows(collection, vec![
-            self.vector_stage(vector, wanted, limit, self.config.exact),
+            self.vector_stage(vector, wanted, limit, is_exact),
             doc! {"$set": {"score": {"$meta": "vectorSearchScore"}}},
             doc! {"$unset": ["vector", "terms", "preview"]}])?;
         for row in &mut rows {
@@ -572,9 +581,12 @@ impl Backend for MongoBackend {
     }
 
     fn find_text(&self, terms: &[String], filter: &Filter, limit: usize) -> Result<Vec<Found<Hit>>> {
-        let mut filters = vec![doc! {"in": {"path": "groups", "value": filter.groups.to_vec()}}];
-        if let Some(kinds) = filter.kinds {
+        let mut filters = vec![doc! {"in": {"path": "groups", "value": filter.scope.groups.to_vec()}}];
+        if let Some(kinds) = filter.scope.kinds {
             filters.push(doc! {"in": {"path": "kind", "value": kinds.to_vec()}});
+        }
+        if let Some(doc_ids) = filter.scope.doc_ids {
+            filters.push(doc! {"in": {"path": "doc_id", "value": doc_ids.to_vec()}});
         }
         let rows = self.rows(&self.chunks, vec![
             doc! {"$search": {"index": "text", "compound": {
@@ -599,15 +611,35 @@ impl Backend for MongoBackend {
 
     fn count_models(&self, filter: &Filter, is_media: bool) -> Result<(usize, usize)> {
         let (count_name, model_name) = if is_media { ("images", "media_model") } else { ("chunks", "vector_model") };
-        let mut wanted = doc! {"groups": {"$in": filter.groups.to_vec()}, count_name: {"$gt": 0}};
-        if let Some(kinds) = filter.kinds {
+        let mut wanted = doc! {"groups": {"$in": filter.scope.groups.to_vec()}, count_name: {"$gt": 0}};
+        if let Some(kinds) = filter.scope.kinds {
             wanted.insert("kind", doc! {"$in": kinds.to_vec()});
+        }
+        if let Some(doc_ids) = filter.scope.doc_ids {
+            wanted.insert("_id", doc! {"$in": doc_ids.to_vec()});
         }
         let total = self.documents.count_documents(wanted.clone()).run()?;
         wanted.insert(model_name, doc! {"$ne": filter.model});
         let others = self.documents.count_documents(wanted).run()?;
         Ok((total as usize, others as usize))
     }
+}
+
+// 검색 색인 정의에 문서 번호로 거르는 칸이 있는지 (전문 색인은 mappings.fields, 벡터 색인은 fields 목록)
+fn has_doc_filter(definition: Option<&Doc>) -> bool {
+    let Some(definition) = definition else { return false };
+    if let Ok(mappings) = definition.get_document("mappings") {
+        return mappings.get_document("fields").is_ok_and(|fields| fields.contains_key("doc_id"));
+    }
+    definition.get_array("fields").is_ok_and(|fields| {
+        fields.iter().filter_map(Bson::as_document).any(|field| text(field, "path") == "doc_id")
+    })
+}
+
+// 지금 정의로 찾을 수 있는지 => 정의를 고친 뒤에는 새로 만드는 동안 옛 정의로 답하므로 queryable 만 보면 안 됨
+fn is_ready(index: &Doc) -> bool {
+    let is_queryable = index.get_bool("queryable").unwrap_or(false);
+    is_queryable && text(index, "status") == "READY" && has_doc_filter(index.get_document("latestDefinition").ok())
 }
 
 impl MongoBackend {

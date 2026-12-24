@@ -5,7 +5,7 @@
 #----------------------------------------------------------------------
 [package]
 name = "uni_index"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "문서 색인과 검색을 C 함수 + JSON 으로 제공하는 라이브러리"
 publish = false

@@ -27,3 +27,5 @@ target/
 *.db-shm
 /eval/ui002/data/
 /eval/ui002/runs/
+/eval/da024/data/
+/eval/da024/runs/

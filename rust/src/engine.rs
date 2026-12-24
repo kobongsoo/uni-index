@@ -30,6 +30,8 @@ pub struct Engine {
 #[serde(deny_unknown_fields)]
 struct PathRequest {
     path: String,
+    #[serde(default)]
+    skip_links: bool,
 }
 
 #[derive(Deserialize)]
@@ -42,7 +44,7 @@ fn read_request<T: DeserializeOwned>(params: Value) -> Result<T> {
     serde_json::from_value(params).map_err(|e| UniError::invalid(format!("입력이 잘못됨: {e}")))
 }
 
-fn to_value(result: impl serde::Serialize) -> Result<Value> {
+pub(crate) fn to_value(result: impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(result).map_err(|e| UniError::invalid(e.to_string()))
 }
 
@@ -82,7 +84,7 @@ impl Engine {
         match method {
             "scan" => {
                 let request: PathRequest = read_request(params)?;
-                let files = scan(std::path::Path::new(&request.path), &self.extensions);
+                let files = scan(std::path::Path::new(&request.path), &self.extensions, request.skip_links);
                 let names: Vec<String> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
                 Ok(json!({"files": names}))
             }
@@ -101,7 +103,7 @@ impl Engine {
             "status" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "db": self.db_path, "store": self.store.describe(), "embed_model": self.embed_model,
                                   "documents": self.store.list_documents()?.len(), "chunks": self.store.chunk_count()?,
                                   "media_model": self.media.as_ref().map(|media| &media.model), "images": self.store.media_count()?})),
-            "search_by_file" => to_value(self.search_by_file(&read_request(params)?)?),
+            "search_by_file" => self.search_by_file(&read_request(params)?),
             "get_preview" => self.get_preview(&read_request(params)?),
             _ => Err(UniError::invalid(format!("모르는 이름:{method}"))),
         }

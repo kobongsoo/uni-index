@@ -281,9 +281,12 @@ impl QdrantBackend {
     }
 
     fn query(&self, kind: &str, using: &str, query: Value, filter: &Filter, limit: usize) -> Result<Vec<Value>> {
-        let mut must = vec![any_of("groups", filter.groups)];
-        if let Some(kinds) = filter.kinds {
+        let mut must = vec![any_of("groups", filter.scope.groups)];
+        if let Some(kinds) = filter.scope.kinds {
             must.push(any_of("kind", kinds));
+        }
+        if let Some(doc_ids) = filter.scope.doc_ids {
+            must.push(any_of("doc_id", doc_ids));
         }
         if !filter.model.is_empty() {
             must.push(equals("model", filter.model));
@@ -293,7 +296,7 @@ impl QdrantBackend {
         }
         let mut body = json!({"query": query, "using": using, "filter": {"must": must}, "limit": limit, "with_payload": {"exclude": ["preview"]}});
         if using == "dense" {
-            body["params"] = json!({"exact": self.config.exact, "hnsw_ef": SEARCH_WIDTH.max(limit)});
+            body["params"] = json!({"exact": self.config.exact || filter.scope.doc_ids.is_some(), "hnsw_ef": SEARCH_WIDTH.max(limit)});
         }
         match self.post(kind, "/query", &body)?["points"].take() {
             Value::Array(points) => Ok(points),
@@ -480,9 +483,12 @@ impl Backend for QdrantBackend {
 
     fn count_models(&self, filter: &Filter, is_media: bool) -> Result<(usize, usize)> {
         let (count_name, model_name) = if is_media { ("images", "media_model") } else { ("chunks", "vector_model") };
-        let mut must = vec![equals("t", "document"), any_of("groups", filter.groups), json!({"key": count_name, "range": {"gt": 0}})];
-        if let Some(kinds) = filter.kinds {
+        let mut must = vec![equals("t", "document"), any_of("groups", filter.scope.groups), json!({"key": count_name, "range": {"gt": 0}})];
+        if let Some(kinds) = filter.scope.kinds {
             must.push(any_of("kind", kinds));
+        }
+        if let Some(doc_ids) = filter.scope.doc_ids {
+            must.push(any_of("doc_id", doc_ids));
         }
         let mut wanted = Map::from_iter([("must".to_string(), json!(must))]);
         let total = self.count(&Value::Object(wanted.clone()))?;

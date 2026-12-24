@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{lock, normalize, now, Chunk, Document, Hit, MediaFound, MediaHit, MediaItem, Store};
+use super::{lock, normalize, now, Chunk, Document, Hit, MediaFound, MediaHit, MediaItem, Scope, Store};
 use crate::analyzer;
 use crate::error::{Result, UniError, E_STORE};
 
@@ -63,8 +63,7 @@ pub struct Written {
 
 // 검색 조건. 모두 DB 안에서 거른다
 pub struct Filter<'a> {
-    pub groups: &'a [String],
-    pub kinds: Option<&'a [String]>,
+    pub scope: Scope<'a>,
     pub model: &'a str,            // 이 모델로 만든 벡터만 ('' 이면 안 거름)
     pub is_model: Option<bool>,    // Some(true) = 3D 캐드만, Some(false) = 3D 캐드 빼고
 }
@@ -198,11 +197,11 @@ impl<B: Backend> ServerStore<B> {
 
     //------------------------------------------------------------------
     // 찾은 것을 문서 기록으로 확인 => 판이 같고 지금 볼 수 있는 것만. 버린 것 때문에 모자라면 더 가져옴
-    // -option : per_document = 문서마다 첫째 것 하나만
+    // -option : per_doc = 문서마다 앞에서부터 이만큼만
     //------------------------------------------------------------------
-    fn collect<T>(&self, groups: &[String], limit: usize, per_document: bool,
+    fn collect<T>(&self, groups: &[String], limit: usize, per_doc: Option<usize>,
                   find: impl Fn(usize) -> Result<Vec<Found<T>>>) -> Result<Vec<(Found<T>, Record)>> {
-        let mut fetch = if per_document { limit.saturating_mul(4).max(20) } else { limit }.min(MAX_FETCH);
+        let mut fetch = if per_doc.is_some_and(|per_doc| per_doc < limit) { limit.saturating_mul(4).max(20) } else { limit }.min(MAX_FETCH);
         loop {
             let rows = find(fetch)?;
             let is_all = rows.len() < fetch || fetch >= MAX_FETCH;
@@ -212,12 +211,14 @@ impl<B: Backend> ServerStore<B> {
             let records: HashMap<String, Record> = if doc_ids.is_empty() { HashMap::new() } else {
                 self.backend.records(Some(&doc_ids))?.into_iter().map(|record| (record.document.doc_id.clone(), record)).collect()
             };
-            let mut used: std::collections::HashSet<String> = Default::default();
+            let mut used: HashMap<String, usize> = HashMap::new(); // 문서마다 남긴 수
             let mut kept = Vec::new();
             for row in rows {
                 let Some(record) = records.get(&row.doc_id) else { continue };
                 let is_current = record.version == row.version && can_see(record, groups);
-                if is_current && (!per_document || used.insert(row.doc_id.clone())) {
+                let count = used.entry(row.doc_id.clone()).or_insert(0);
+                if is_current && per_doc.is_none_or(|per_doc| *count < per_doc) {
+                    *count += 1;
                     kept.push((row, record.clone()));
                 }
             }
@@ -230,7 +231,7 @@ impl<B: Backend> ServerStore<B> {
     }
 
     fn collect_hits(&self, groups: &[String], limit: usize, find: impl Fn(usize) -> Result<Vec<Found<Hit>>>) -> Result<Vec<Hit>> {
-        let found = self.collect(groups, limit, false, find)?;
+        let found = self.collect(groups, limit, None, find)?;
         Ok(found.into_iter().map(|(row, _)| Hit { score: row.score, ..row.item }).collect())
     }
 }
@@ -421,51 +422,49 @@ impl<B: Backend> Store for ServerStore<B> {
         Ok(chunk_ids.iter().filter_map(|chunk_id| by_id.remove(chunk_id)).collect()) // 물은 순서대로
     }
 
-    fn search(&self, question: &str, vector: Option<&[f32]>, groups: &[String], kinds: Option<&[String]>,
-              limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
-        if groups.is_empty() || kinds.is_some_and(|kinds| kinds.is_empty()) {
+    fn search(&self, question: &str, vector: Option<&[f32]>, scope: &Scope, limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
+        if scope.is_empty() {
             return Ok((Vec::new(), Vec::new(), false));
         }
-        let mut filter = Filter { groups, kinds, model: "", is_model: None };
+        let mut filter = Filter { scope: *scope, model: "", is_model: None };
         let terms = analyzer::query_terms(question);
         let text_hits = if terms.is_empty() { Vec::new() } else {
-            self.collect_hits(groups, limit, |fetch| self.backend.find_text(&terms, &filter, fetch))?
+            self.collect_hits(scope.groups, limit, |fetch| self.backend.find_text(&terms, &filter, fetch))?
         };
         let Some(vector) = vector else { return Ok((Vec::new(), text_hits, false)) };
         filter.model = &self.vector_model;
         let question = normalize(vector);
-        let vector_hits = self.collect_hits(groups, limit, |fetch| self.backend.find_vector(&question, &filter, fetch))?;
+        let vector_hits = self.collect_hits(scope.groups, limit, |fetch| self.backend.find_vector(&question, &filter, fetch))?;
         let (_, others) = self.backend.count_models(&filter, false)?;
         Ok((vector_hits, text_hits, others > 0))
     }
 
-    fn search_media(&self, questions: &[Vec<f32>], model: &str, groups: &[String], kinds: Option<&[String]>,
-                    limit: usize) -> Result<MediaFound> {
+    fn search_media(&self, questions: &[Vec<f32>], model: &str, scope: &Scope, limit: usize, per_doc: usize) -> Result<MediaFound> {
         let mut found = MediaFound::default();
-        if groups.is_empty() || kinds.is_some_and(|kinds| kinds.is_empty()) {
+        if scope.is_empty() {
             return Ok(found);
         }
-        let (documents, others) = self.backend.count_models(&Filter { groups, kinds, model, is_model: None }, true)?;
+        let (documents, others) = self.backend.count_models(&Filter { scope: *scope, model, is_model: None }, true)?;
         found.documents = documents;
         found.is_stale = others > 0;
         if documents == others {
             return Ok(found); // 견줄 것이 없음
         }
         for (is_model, hits) in [(false, &mut found.hits), (true, &mut found.model_hits)] {
-            let is_wanted = kinds.is_none_or(|kinds| kinds.iter().any(|kind| (kind == MODEL_KIND) == is_model));
+            let is_wanted = scope.kinds.is_none_or(|kinds| kinds.iter().any(|kind| (kind == MODEL_KIND) == is_model));
             if !is_wanted {
                 continue;
             }
-            let filter = Filter { groups, kinds, model, is_model: Some(is_model) };
-            let mut best: HashMap<String, MediaHit> = HashMap::new(); // 문서마다 가장 비슷한 그림 하나
+            let filter = Filter { scope: *scope, model, is_model: Some(is_model) };
+            let mut best: HashMap<i64, MediaHit> = HashMap::new(); // 그림마다 가장 비슷한 질문과의 점수
             for question in questions {
                 let question = normalize(question);
-                for (row, record) in self.collect(groups, limit, true, |fetch| self.backend.find_media(&question, &filter, fetch))? {
-                    if best.get(&row.doc_id).is_some_and(|old| old.score >= row.score) {
+                for (row, record) in self.collect(scope.groups, limit, Some(per_doc), |fetch| self.backend.find_media(&question, &filter, fetch))? {
+                    if best.get(&row.item.media_id).is_some_and(|old| old.score >= row.score) {
                         continue;
                     }
                     let document = record.document;
-                    best.insert(row.doc_id.clone(), MediaHit {
+                    best.insert(row.item.media_id, MediaHit {
                         media_id: row.item.media_id, doc_id: row.doc_id, title: document.title, path: document.path, kind: document.kind,
                         format: document.format, page: row.item.page, label: row.item.label, start_ms: row.item.start_ms,
                         end_ms: row.item.end_ms, has_preview: row.item.has_preview, score: row.score,
@@ -474,6 +473,12 @@ impl<B: Backend> Store for ServerStore<B> {
             }
             hits.extend(best.into_values());
             hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.media_id.cmp(&b.media_id)));
+            let mut used: HashMap<String, usize> = HashMap::new();
+            hits.retain(|hit| {
+                let count = used.entry(hit.doc_id.clone()).or_insert(0);
+                *count += 1;
+                *count <= per_doc
+            });
             hits.truncate(limit);
         }
         Ok(found)

@@ -11,10 +11,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::engine::Engine;
+use crate::engine::{to_value, Engine};
 use crate::error::{Result, UniError, E_FILE, E_UNSUPPORTED};
 use crate::paths::make_doc_id;
-use crate::store::{Hit, MediaHit};
+use crate::store::{Hit, MediaHit, Scope};
 
 const NEIGHBOR_WINDOW: usize = 2; // 절이 없는 문서(평문)는 앞뒤 이만큼의 조각까지만 넓힘
 
@@ -29,12 +29,16 @@ pub struct SearchRequest {
     pub media_top_k: usize,  // 모습이 질문과 비슷한 그림 · 도면과 3D 를 각각 따로 몇 개 (0 = 안 찾음)
     #[serde(default)]
     pub kinds: Option<Vec<String>>, // ['cad', 'cad3d'] 이면 도면 · 3D 캐드에서만 (없으면 모두)
+    #[serde(default)]
+    pub doc_ids: Option<Vec<String>>, // 이 문서들 안에서만 (없으면 모두)
+    #[serde(default = "default_per_doc")]
+    pub media_per_doc: usize, // 문서 하나에서 그림 · 장면을 몇 개까지 (기본 1)
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileSearchRequest {
-    pub path: String, // 질문으로 쓸 이미지 · 도면 파일
+    pub path: String, // 질문으로 쓸 이미지 · 도면 · 동영상 · 녹음 파일
     pub groups: Vec<String>,
     #[serde(default = "default_top_k")]
     pub top_k: usize,
@@ -59,6 +63,7 @@ pub struct PreviewRequest {
 }
 
 fn default_top_k() -> usize { 5 }
+fn default_per_doc() -> usize { 1 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct SearchResult {
@@ -220,7 +225,7 @@ fn pick_window(siblings: &[Hit], center: usize, max_tokens: i64, used: &HashSet<
     (first, last)
 }
 
-fn elapsed_ms(start_time: Instant) -> f64 {
+pub(crate) fn elapsed_ms(start_time: Instant) -> f64 {
     (start_time.elapsed().as_secs_f64() * 10000.0).round() / 10.0
 }
 
@@ -244,7 +249,8 @@ impl Engine {
             result.degraded.push("embed"); // 임베딩이 안 되면 전문 검색만
         }
         let limit = self.search_config.branch_limit;
-        let (vector_hits, text_hits, is_stale) = self.store.search(&request.query, vector.as_deref(), &request.groups, request.kinds.as_deref(), limit)?;
+        let scope = Scope { groups: &request.groups, kinds: request.kinds.as_deref(), doc_ids: request.doc_ids.as_deref() };
+        let (vector_hits, text_hits, is_stale) = self.store.search(&request.query, vector.as_deref(), &scope, limit)?;
         let vector_order: Vec<String> = vector_hits.iter().map(|hit| hit.chunk_id.clone()).collect();
         if is_stale {
             result.degraded.push("stale_vectors");
@@ -279,7 +285,7 @@ impl Engine {
             let start_time = Instant::now();
             match media.embedder.embed_media_query(&request.query) {
                 Ok(vector) => {
-                    let found = self.store.search_media(&[vector], &media.model, &request.groups, request.kinds.as_deref(), request.media_top_k)?;
+                    let found = self.store.search_media(&[vector], &media.model, &scope, request.media_top_k, request.media_per_doc.max(1))?;
                     if found.is_stale {
                         result.degraded.push("stale_media");
                     }
@@ -301,18 +307,19 @@ impl Engine {
     // => 질문 파일은 저장하지 않는다. 풀어 놓은 임시 파일은 opened 가 없어질 때 지워진다
     // => '비슷한 것이 없다'는 판단은 하지 않는다 (유사도만으로는 가릴 수 없었음, 스펙 5-2절)
     //------------------------------------------------------------------
-    pub fn search_by_file(&self, request: &FileSearchRequest) -> Result<FileSearchResult> {
+    pub fn search_by_file(&self, request: &FileSearchRequest) -> Result<Value> {
         let media = self.media.as_ref()
             .ok_or_else(|| UniError::new(E_UNSUPPORTED, "search", "설정에 media 가 없어 그림으로 찾을 수 없음"))?;
         let path = std::path::Path::new(&request.path);
-        if media.av_for(path).is_some() {
-            return Err(UniError::invalid("음성 · 동영상은 질문 파일로 쓸 수 없음 (이미지 · 도면만)"));
-        }
-        if request.top_k == 0 || !media.is_picture(path) {
-            return Err(UniError::invalid(format!("top_k 가 0 이거나 지원하지 않는 형식 (지원: {})", media.extensions.join(" "))));
+        let av = media.av_for(path);
+        if request.top_k == 0 || (av.is_none() && !media.is_picture(path)) {
+            return Err(UniError::invalid(format!("top_k 가 0 이거나 지원하지 않는 형식 (지원: {})", media.all_extensions().join(" "))));
         }
         if !path.is_file() {
             return Err(UniError::new(E_FILE, "file", format!("파일 없음: {}", request.path)));
+        }
+        if let Some(av) = av {
+            return to_value(self.search_by_av(media, av, request)?); // 동영상 · 녹음은 답의 모양이 다름 (similar.rs)
         }
         let mut result = FileSearchResult { status: "ok", degraded: Vec::new(), hits: Vec::new(), model_hits: Vec::new(), timings_ms: HashMap::new() };
 
@@ -331,7 +338,8 @@ impl Engine {
 
         // 2) 볼 수 있는 것끼리만 견줌
         let start_time = Instant::now();
-        let found = self.store.search_media(&vectors, &media.model, &request.groups, request.kinds.as_deref(), request.top_k)?;
+        let scope = Scope { groups: &request.groups, kinds: request.kinds.as_deref(), doc_ids: None };
+        let found = self.store.search_media(&vectors, &media.model, &scope, request.top_k, 1)?;
         result.timings_ms.insert("search", elapsed_ms(start_time));
         result.hits = found.hits;
         result.model_hits = found.model_hits;
@@ -341,7 +349,7 @@ impl Engine {
             result.status = "degraded";
             result.degraded.push("stale_media");
         }
-        Ok(result)
+        to_value(result)
     }
 
     // 미리보기 그림. 없는 번호와 볼 수 없는 것을 가리지 않는다

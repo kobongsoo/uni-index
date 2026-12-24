@@ -38,6 +38,12 @@ pub struct IndexRequest {
     pub prune: bool,            // 폴더에서 사라진 문서를 색인에서 지움
     #[serde(default)]
     pub timeout_sec: f64,       // 넘으면 지금 문서까지만 (0 = 제한 없음)
+    #[serde(default)]
+    pub title: String,          // 파일 하나를 색인할 때 쓸 제목 (비면 파일 이름)
+    #[serde(default)]
+    pub skip_links: bool,       // 폴더 안의 바로가기(심볼릭 링크) 파일을 지나침 => 허락한 폴더 밖의 파일이 딸려 들어오지 않게
+    #[serde(default)]
+    pub show_steps: bool,       // 음성 · 동영상에서 지금 하는 일도 알림 ('1/3  회의.mp3  … 받아쓰기')
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -83,8 +89,9 @@ fn is_supported(path: &Path, extensions: &[String]) -> bool {
 
 //------------------------------------------------------------------
 // 색인 대상 파일 찾기 (이름순, 숨김 폴더 · 바로가기 폴더는 들어가지 않음)
+// -in : skip_links = 바로가기 파일도 지나칠지
 //------------------------------------------------------------------
-pub fn scan(path: &Path, extensions: &[String]) -> Vec<PathBuf> {
+pub fn scan(path: &Path, extensions: &[String], skip_links: bool) -> Vec<PathBuf> {
     if path.is_file() {
         return if is_supported(path, extensions) { vec![path.to_path_buf()] } else { Vec::new() };
     }
@@ -100,14 +107,14 @@ pub fn scan(path: &Path, extensions: &[String]) -> Vec<PathBuf> {
             if !is_link && !file_name(&entry_path).starts_with('.') {
                 folders.push(entry_path);
             }
-        } else if is_supported(&entry_path, extensions) {
+        } else if is_supported(&entry_path, extensions) && !(is_link && skip_links) {
             files.push(entry_path);
         }
     }
     files.sort();
     folders.sort();
     for folder in folders {
-        files.extend(scan(&folder, extensions));
+        files.extend(scan(&folder, extensions, skip_links));
     }
     files
 }
@@ -116,12 +123,14 @@ pub fn scan(path: &Path, extensions: &[String]) -> Vec<PathBuf> {
 fn count_unsupported(path: &Path, extensions: &[String]) -> BTreeMap<String, usize> {
     let missing: Vec<String> = known_media_extensions().into_iter().filter(|extension| !extensions.contains(extension)).collect();
     let mut counts = BTreeMap::new();
-    for file in scan(path, &missing) {
+    for file in scan(path, &missing, false) {
         let extension = file.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         *counts.entry(format!(".{extension}")).or_insert(0) += 1;
     }
     counts
 }
+
+type Tell<'a> = &'a mut dyn FnMut(&str); // 지금 하는 일을 알리는 함수
 
 struct Run<'a> {
     engine: &'a Engine,
@@ -153,7 +162,10 @@ impl Engine {
         }
         let start_time = Instant::now();
         let root = Path::new(&request.path);
-        let files = scan(root, &self.extensions);
+        if !request.title.is_empty() && !root.is_file() {
+            return Err(UniError::invalid("title 은 파일 하나를 색인할 때만 쓸 수 있음"));
+        }
+        let files = scan(root, &self.extensions, request.skip_links);
         let mut report = IndexReport { path: canonical_path(&request.path), total: files.len(),
                                        unsupported: count_unsupported(root, &self.extensions), ..Default::default() };
         // 폴더가 없어졌는데 prune 이면 색인을 모두 지우게 되므로, 폴더가 실제로 읽힐 때만 지운다
@@ -228,7 +240,12 @@ impl Engine {
                 break;
             }
             let file_start = Instant::now();
-            let outcome = match run.index_one(file, report) {
+            let mut tell = |step: &str| {
+                if request.show_steps {
+                    progress(&format!("{}/{}  {}  … {step}", position + 1, files.len(), file_name(file))); // 멈추라는 답은 파일이 끝난 뒤에 봄
+                }
+            };
+            let outcome = match run.index_one(file, report, &mut tell) {
                 Ok(outcome) => outcome,
                 Err(error) if error.code == E_FILE => {
                     let reason = error.to_string();
@@ -296,7 +313,7 @@ impl Run<'_> {
     // 문서 하나 => 바뀌었는지 확인 → 글 뽑기 → 벡터 → 저장
     // -out: outcome:String = 진행 표시용 글
     //------------------------------------------------------------------
-    fn index_one(&self, file: &Path, report: &mut IndexReport) -> Result<String> {
+    fn index_one(&self, file: &Path, report: &mut IndexReport, tell: Tell) -> Result<String> {
         // 1) 안 바뀐 문서면 건너뜀
         let path = canonical_path(&file.to_string_lossy());
         let doc_id = make_doc_id(self.engine.store.source(), &path);
@@ -314,7 +331,8 @@ impl Run<'_> {
         let is_unchanged = old.is_some_and(|old| {
             let mut old_groups = old.groups.clone();
             old_groups.sort();
-            old.status == "ok" && old.content_hash.as_deref() == Some(&content_hash)
+            let is_same_title = self.request.title.is_empty() || old.title == self.title(file);
+            is_same_title && old.status == "ok" && old.content_hash.as_deref() == Some(&content_hash)
                 && old.index_hash.as_deref() == Some(index_hash) && old_groups == groups
         });
         if is_unchanged && !self.request.force {
@@ -323,10 +341,10 @@ impl Run<'_> {
         }
 
         // 2) 글 뽑기 + 자르기
-        let title = title_of(file);
+        let title = self.title(file);
         let mut prepared = match media {
             Some(media) => match media.av_for(file) {
-                Some(av) => self.prepare_av(media, av, file, &title)?,
+                Some(av) => self.prepare_av(media, av, file, &title, tell)?,
                 None => self.prepare_media(media, file, &title)?,
             },
             None => self.prepare_document(file, &title)?,
@@ -359,6 +377,10 @@ impl Run<'_> {
         }
         let images = if media.is_some() { format!(" · 그림 {}장", prepared.media.len()) } else { String::new() };
         Ok(format!("청크 {}개{images}", prepared.chunks.len()))
+    }
+
+    fn title(&self, file: &Path) -> String {
+        if self.request.title.is_empty() { title_of(file) } else { nfc(&self.request.title) }
     }
 
     fn prepare_document(&self, file: &Path, title: &str) -> Result<Prepared> {
@@ -417,12 +439,14 @@ impl Run<'_> {
     // 음성 · 동영상 풀기 => 말한 글 + 화면 글자(시간이 붙음) + 장면 벡터
     // => 받아쓰기 서버가 꺼져 있으면 색인을 멈춘다 (말이 빠진 채 '성공'으로 남지 않게)
     //------------------------------------------------------------------
-    fn prepare_av(&self, media: &Media, av: &Av, file: &Path, title: &str) -> Result<Prepared> {
+    fn prepare_av(&self, media: &Media, av: &Av, file: &Path, title: &str, tell: Tell) -> Result<Prepared> {
         // 1) 별도 프로세스에서 소리와 장면으로
+        tell("소리와 장면 나누기");
         let opened = media.open(file)?;
         let mut warnings: Vec<serde_json::Value> = opened.warnings.iter().map(|warning| json!(warning)).collect();
 
         // 2) 받아쓰기
+        tell("받아쓰기");
         let mut speech: Vec<TimedText> = Vec::new();
         for audio in &opened.audio {
             speech.extend(clean_speech(&av.transcriber.transcribe(&opened.audio_path(audio))?, audio.start_ms));
@@ -431,6 +455,7 @@ impl Run<'_> {
             warnings.push(json!("말소리를 찾지 못함"));
         }
 
+        tell("화면 글자 읽기");
         // 3) 화면 글자 => 앞 장면과 같으면 그 시간만 늘림
         let image_paths = opened.image_paths();
         let mut screens: Vec<TimedText> = Vec::new();
@@ -457,6 +482,7 @@ impl Run<'_> {
         }
 
         // 5) 장면 벡터
+        tell("장면 견줄 준비");
         let items = Self::embed_pictures(media, &opened, &image_paths)?;
         Ok(Prepared { kind: opened.kind.clone(), format: opened.format.clone(), chunks: make_timed_chunks(title, &speech, &screens),
                       markdown: lines.join("\n"), warnings, media: items })
@@ -465,6 +491,6 @@ impl Run<'_> {
     fn mark_failed(&self, file: &Path, reason: &str) -> Result<()> {
         let path = canonical_path(&file.to_string_lossy());
         let short_reason: String = reason.chars().take(MAX_REASON).collect();
-        self.engine.store.mark_failed(&make_doc_id(self.engine.store.source(), &path), &title_of(file), &path, &short_reason)
+        self.engine.store.mark_failed(&make_doc_id(self.engine.store.source(), &path), &self.title(file), &path, &short_reason)
     }
 }

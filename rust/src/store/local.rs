@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::mongo::MongoBackend;
 use super::server::{store_error, Backend, Record, ServerStore};
-use super::{Chunk, Document, Hit, MediaFound, MediaItem, SqliteStore, Store};
+use super::{Chunk, Document, Hit, MediaFound, MediaItem, Scope, SqliteStore, Store};
 use crate::error::Result;
 
 struct Loaded {
@@ -164,17 +164,15 @@ impl Store for LocalStore {
         self.server.get_preview(media_id, groups)
     }
 
-    fn search(&self, question: &str, vector: Option<&[f32]>, groups: &[String], kinds: Option<&[String]>,
-              limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
-        self.synced()?.memory.search(question, vector, groups, kinds, limit)
+    fn search(&self, question: &str, vector: Option<&[f32]>, scope: &Scope, limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
+        self.synced()?.memory.search(question, vector, scope, limit)
     }
 
-    fn search_media(&self, questions: &[Vec<f32>], model: &str, groups: &[String], kinds: Option<&[String]>,
-                    limit: usize) -> Result<MediaFound> {
+    fn search_media(&self, questions: &[Vec<f32>], model: &str, scope: &Scope, limit: usize, per_doc: usize) -> Result<MediaFound> {
         let loaded = self.synced()?;
-        let mut found = loaded.memory.search_media(questions, model, groups, kinds, limit)?;
+        let mut found = loaded.memory.search_media(questions, model, scope, limit, per_doc)?;
         for hit in found.hits.iter_mut().chain(&mut found.model_hits) {
-            let bytes = loaded.memory.get_preview(hit.media_id, groups)?.unwrap_or_default();
+            let bytes = loaded.memory.get_preview(hit.media_id, scope.groups)?.unwrap_or_default();
             let number: [u8; 8] = bytes.get(..8).and_then(|part| part.try_into().ok()).ok_or_else(|| store_error("메모리의 그림 번호가 없음"))?;
             hit.media_id = i64::from_le_bytes(number);
             hit.has_preview = bytes.get(8) == Some(&1);

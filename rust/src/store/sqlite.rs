@@ -14,7 +14,7 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde_json::{json, Value};
 
-use super::{append_floats, lock, normalize, now, split_model, to_bytes, Chunk, Document, Hit, MediaFound, MediaHit, MediaItem, Store};
+use super::{append_floats, lock, normalize, now, split_model, to_bytes, Chunk, Document, Hit, MediaFound, MediaHit, MediaItem, Scope, Store};
 
 use crate::analyzer;
 use crate::error::{Result, UniError, E_STORE};
@@ -104,6 +104,19 @@ fn row_to_hit(row: &Row) -> rusqlite::Result<Hit> {
 // 여러 값을 SQL 에 넘기는 JSON 목록 (값은 늘 ? 로 넘김)
 fn json_list(values: &[String]) -> String {
     json!(values).to_string()
+}
+
+// 찾을 범위를 SQL 에 넘길 모양으로
+struct ScopeJson {
+    groups: String,
+    kinds: Option<String>,
+    doc_ids: Option<String>,
+}
+
+impl ScopeJson {
+    fn new(scope: &Scope) -> Self {
+        ScopeJson { groups: json_list(scope.groups), kinds: scope.kinds.map(json_list), doc_ids: scope.doc_ids.map(json_list) }
+    }
 }
 
 fn connect(path: &str) -> Result<Connection> {
@@ -266,7 +279,7 @@ impl SqliteStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    fn text_search(transaction: &Transaction, question: &str, allowed: &str, kinds: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
+    fn text_search(transaction: &Transaction, question: &str, scope: &ScopeJson, limit: usize) -> Result<Vec<Hit>> {
         let match_query = analyzer::match_query(question);
         if match_query.is_empty() {
             return Ok(Vec::new());
@@ -276,8 +289,9 @@ impl SqliteStore {
              WHERE fts MATCH ?1
                AND c.doc_id IN (SELECT doc_id FROM doc_groups WHERE value IN (SELECT value FROM json_each(?2)))
                AND (?4 IS NULL OR c.doc_id IN (SELECT doc_id FROM documents WHERE kind IN (SELECT value FROM json_each(?4))))
+               AND (?5 IS NULL OR c.doc_id IN (SELECT value FROM json_each(?5)))
              ORDER BY score, c.id LIMIT ?3")?;
-        let rows = statement.query_map(params![match_query, allowed, limit as i64, kinds], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map(params![match_query, scope.groups, limit as i64, scope.kinds, scope.doc_ids], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let mut found: Vec<(i64, f64)> = Vec::new();
         for row in rows {
             let (row_id, score): (i64, f64) = row?;
@@ -298,14 +312,14 @@ impl SqliteStore {
         Ok(hits)
     }
 
-    fn vector_search(&self, transaction: &Transaction, vector: &[f32], allowed: &str, kinds: Option<&str>,
-                     limit: usize) -> Result<(Vec<Hit>, bool)> {
+    fn vector_search(&self, transaction: &Transaction, vector: &[f32], scope: &ScopeJson, limit: usize) -> Result<(Vec<Hit>, bool)> {
         // 1) 볼 수 있는 문서
         let mut statement = transaction.prepare_cached(
             "SELECT doc_id, version, vector_model FROM documents WHERE chunks > 0
                AND doc_id IN (SELECT doc_id FROM doc_groups WHERE value IN (SELECT value FROM json_each(?1)))
-               AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))")?;
-        let rows = statement.query_map(params![allowed, kinds], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+               AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))
+               AND (?3 IS NULL OR doc_id IN (SELECT value FROM json_each(?3)))")?;
+        let rows = statement.query_map(params![scope.groups, scope.kinds, scope.doc_ids], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         let mut visible: Vec<(String, i64)> = Vec::new();
         let mut is_stale = false;
         for row in rows {
@@ -458,24 +472,21 @@ impl Store for SqliteStore {
         Ok(hits)
     }
 
-    fn search(&self, question: &str, vector: Option<&[f32]>, groups: &[String], kinds: Option<&[String]>,
-                  limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
+    fn search(&self, question: &str, vector: Option<&[f32]>, scope: &Scope, limit: usize) -> Result<(Vec<Hit>, Vec<Hit>, bool)> {
         let mut connection = lock(&self.reader);
         let transaction = connection.transaction()?;
-        let allowed = json_list(groups);
-        let kinds = kinds.map(json_list);
-        let text_hits = Self::text_search(&transaction, question, &allowed, kinds.as_deref(), limit)?;
+        let scope = ScopeJson::new(scope);
+        let text_hits = Self::text_search(&transaction, question, &scope, limit)?;
         let mut vector_hits = Vec::new();
         let mut is_stale = false;
         if let Some(vector) = vector {
-            (vector_hits, is_stale) = self.vector_search(&transaction, vector, &allowed, kinds.as_deref(), limit)?;
+            (vector_hits, is_stale) = self.vector_search(&transaction, vector, &scope, limit)?;
         }
         transaction.commit()?;
         Ok((vector_hits, text_hits, is_stale))
     }
 
-    fn search_media(&self, questions: &[Vec<f32>], model: &str, groups: &[String], kinds: Option<&[String]>,
-                        limit: usize) -> Result<MediaFound> {
+    fn search_media(&self, questions: &[Vec<f32>], model: &str, scope: &Scope, limit: usize, per_doc: usize) -> Result<MediaFound> {
         let mut connection = lock(&self.reader);
         let transaction = connection.transaction()?;
         let mut found = MediaFound::default();
@@ -487,8 +498,10 @@ impl Store for SqliteStore {
                 "SELECT d.doc_id, d.version, m.model, m.model_revision, d.kind = 'cad3d' FROM documents d
                  JOIN media_vectors m ON m.id = (SELECT MIN(id) FROM media_vectors WHERE doc_id = d.doc_id)
                  WHERE d.doc_id IN (SELECT doc_id FROM doc_groups WHERE value IN (SELECT value FROM json_each(?1)))
-                   AND (?2 IS NULL OR d.kind IN (SELECT value FROM json_each(?2)))")?;
-            let mut rows = statement.query(params![json_list(groups), kinds.map(json_list)])?;
+                   AND (?2 IS NULL OR d.kind IN (SELECT value FROM json_each(?2)))
+                   AND (?3 IS NULL OR d.doc_id IN (SELECT value FROM json_each(?3)))")?;
+            let scope = ScopeJson::new(scope);
+            let mut rows = statement.query(params![scope.groups, scope.kinds, scope.doc_ids])?;
             let questions: Vec<Vec<f32>> = questions.iter().map(|question| normalize(question)).collect();
             while let Some(row) = rows.next()? {
                 let (doc_id, version): (String, i64) = (row.get(0)?, row.get(1)?);
@@ -498,17 +511,14 @@ impl Store for SqliteStore {
                     found.is_stale = true; // 다른 모델 · 판의 벡터와는 견줄 수 없음
                     continue;
                 }
-                // 2) 이 문서에서 가장 비슷한 그림
+                // 2) 이 문서에서 가장 비슷한 그림 per_doc 개 (그림마다 가장 비슷한 질문과의 점수)
                 let vectors = self.doc_media_vectors(&transaction, &doc_id, version, questions.first().map_or(0, Vec::len))?;
-                let mut best: Option<(i64, f64)> = None;
-                for question in &questions {
-                    for (row_id, values) in vectors.row_ids.iter().zip(vectors.values.chunks_exact(question.len())) {
-                        let score = dot(question, values) as f64;
-                        if best.is_none_or(|(_, best_score)| score > best_score) {
-                            best = Some((*row_id, score));
-                        }
-                    }
-                }
+                let dim = questions.first().map_or(1, Vec::len);
+                let mut best: Vec<(i64, f64)> = vectors.row_ids.iter().zip(vectors.values.chunks_exact(dim)).map(|(row_id, values)| {
+                    (*row_id, questions.iter().map(|question| dot(question, values) as f64).fold(f64::MIN, f64::max))
+                }).collect();
+                best.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                best.truncate(per_doc);
                 let is_model: bool = row.get(4)?;
                 if is_model { models.extend(best) } else { flat.extend(best) }
             }

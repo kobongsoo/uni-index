@@ -133,8 +133,8 @@ def test_groups_and_question_file(make_av, folder):
     run_index(index, folder / "행사.mp4", groups=["all"])
     result = index.call("search", {"query": "배관 누수 공사", "groups": ["all"], "media_top_k": 5})
     assert "배관" not in json.dumps(result["hits"], ensure_ascii=False) and "회의" not in [hit["title"] for hit in result["hits"]]
-    with pytest.raises(UniIndexError, match="질문 파일로 쓸 수 없음"):
-        by_file(index, folder / "회의.mp3")
+    # 볼 수 없는 녹음은 비슷한 것으로도 나오지 않음 (녹음으로 찾기의 시험은 test_similar.py)
+    assert "회의" not in json.dumps(by_file(index, folder / "회의.mp3"), ensure_ascii=False)
 
 
 def test_without_av_setting_files_are_ignored(make_av, folder):
