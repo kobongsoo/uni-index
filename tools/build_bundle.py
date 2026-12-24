@@ -26,7 +26,7 @@ SYSTEMS = {"darwin": ("macos", "libuni_index.dylib"), "win32": ("windows", "uni_
 # 처리기가 쓰지 않는 파이썬 부분
 UNUSED_PYTHON = ["include", "share", "tcl", "libs", "Scripts", "BUILD", "lib/pkgconfig", "Lib/test", "Lib/idlelib", "Lib/tkinter", "Lib/ensurepip",
                  "Lib/turtledemo", "Lib/lib2to3", "Lib/pydoc_data", "Lib/site-packages"]
-UNUSED_PATTERN = re.compile(r"^(itcl|tcl\d|tk\d|thread\d|libtcl|libtk|config-3|_tkinter|_test|_ctypes_test|_dbm|_gdbm)", re.IGNORECASE)
+UNUSED_PATTERN = re.compile(r"^(itcl|tcl\d|tk\d|thread\d|libtcl|libtk|config-3|_tkinter|readline|_test|_ctypes_test|_dbm|_gdbm)", re.IGNORECASE)
 SHARED_PATTERN = re.compile(r"\.(so|dylib|dll|pyd)(\.[\d.]+)?$", re.IGNORECASE)
 SUFFIX_PATTERN = re.compile(rb"\.(?:dylib|dll|pyd|so[.\d]*)", re.IGNORECASE)
 TAIL_PATTERN = re.compile(rb"[\w.+-]+$")

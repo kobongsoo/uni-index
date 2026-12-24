@@ -92,7 +92,7 @@ def save_audio(ffmpeg:str, path:str, out_dir:str, warnings:list)->tuple:
         end = min(start + PIECE_SEC * SAMPLE_RATE, len(samples))
         if end < len(samples):
             end = find_quiet(samples, end - CUT_SEARCH_SEC * SAMPLE_RATE, end)
-        part = np.asarray(samples[start:end])
+        part = np.array(samples[start:end])         # 복사 => 파일을 붙잡고 있으면 윈도우에서 지울 수 없음
         if np.abs(part.astype(np.int32)).max() / 32768 > SILENCE_LEVEL:         # 아무 소리도 없으면 보내지 않음
             name = f'a{len(pieces) + 1}.wav'
             with wave.open(os.path.join(out_dir, name), "wb") as f:

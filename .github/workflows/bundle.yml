@@ -111,8 +111,11 @@ jobs:
           export UNI_TEST_WORKER_DIR="$bundle/media/worker"
           export UNI_TEST_WORKER_PYTHON="$bundle/media/python/${{ matrix.python }}"
           export UNI_FFMPEG=$("$program" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
-          "$program" -m pytest -rs worker/tests
-          "$program" -m pytest -rs bindings/python/tests
+          # 하나가 실패해도 나머지까지 돌려 한 번에 봄
+          failed=0
+          "$program" -m pytest -rs worker/tests || failed=1
+          "$program" -m pytest -rs bindings/python/tests || failed=1
+          exit $failed
 
       - name: 아무것도 깔지 않은 리눅스에서 (데비안 12)
         if: runner.os == 'Linux'

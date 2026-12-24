@@ -182,10 +182,17 @@ def read_brep(path:str, out_dir:str, is_step:bool):
     if shape is None or shape.IsNull():
         raise MediaError("3D 파일에 모양이 없음")
     BRepMesh_IncrementalMesh(shape, 0.01, True, 0.5, True)      # 모서리 길이의 1%, 각도 0.5 라디안 안쪽으로 나눔
-    mesh_path = os.path.join(out_dir, "mesh.stl")
+    mesh_path = os.path.abspath(os.path.join(out_dir, "mesh.stl"))
     writer = StlAPI_Writer()
     writer.ASCIIMode = False
-    if not writer.Write(shape, mesh_path):
+    # 윈도우의 OpenCASCADE 는 한글이 든 경로에 쓰지 못함 => 그 폴더로 옮겨 가 이름만 넘김
+    before = os.getcwd()
+    os.chdir(out_dir)
+    try:
+        is_written = writer.Write(shape, "mesh.stl")
+    finally:
+        os.chdir(before)
+    if not is_written:
         raise MediaError("3D 모양에 면이 없음 (선만 있는 파일)")
     return read_stl(mesh_path)
 
