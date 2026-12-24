@@ -18,4 +18,6 @@
 - macOS · Linux: `["…/media/python/bin/python3.12", "…/media/worker/uni_media_worker.py"]`
 - Windows: `["…\\media\\python\\python.exe", "…\\media\\worker\\uni_media_worker.py"]`
 
+리눅스에서 STEP · IGES를 읽으려면 시스템 패키지 `libgl1` · `libx11-6`이 필요합니다.
+
 임베딩 · 리랭커 · 받아쓰기 서버, ffmpeg, DWG 변환 프로그램은 들어 있지 않습니다.

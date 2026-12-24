@@ -31,4 +31,4 @@
 - [ ] T302 진짜 회의 녹음으로 다시 재기, 받아쓰기 모델 견주기
 - [x] T401 캐드 3D (STEP · IGES · STL) ([설계](design_4단계.md)) → [보고서](../../report/UNI-INDEX_4단계_3D캐드_묶음_보고서_20261224.md)
 - [x] T402 묶음 만드는 도구 `tools/build_bundle.py`, 맥 묶음 확인
-- [ ] T403 윈도우 · 리눅스 묶음 만들고 시험 (`.github/workflows/bundle.yml`, SC-006)
+- [x] T403 윈도우 · 리눅스 묶음 만들고 시험 (`.github/workflows/bundle.yml`, SC-006) → 85개씩 통과, 윈도우 결함 2개 고침
