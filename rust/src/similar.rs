@@ -198,7 +198,7 @@ impl Engine {
         if opened.images.is_empty() || scope.is_empty() {
             return Ok(Vec::new());
         }
-        let Ok(vectors) = media.embedder.embed_images(&opened.image_paths()) else {
+        let Ok(vectors) = media.embedder.embed_images(&opened.image_paths(), true) else {
             result.degraded.push("media");
             return Ok(Vec::new());
         };
@@ -233,7 +233,7 @@ impl Engine {
             return Ok(Vec::new());
         }
         let texts: Vec<String> = chunks.iter().map(|chunk| chunk.text.clone()).collect();
-        let Ok(vectors) = self.embedder.embed(&texts) else {
+        let Ok(vectors) = self.embedder.embed_question(&texts) else {
             result.degraded.push("embed");
             return Ok(Vec::new());
         };

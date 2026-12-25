@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import time
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -372,3 +373,29 @@ def test_db_file_is_private_and_not_sqlite_is_refused(make_index, tmp_path):
     connection.close()
     with pytest.raises(UniIndexError, match="판이 다름"):
         make_index(db=str(tmp_path / "새판.db"))
+
+
+#----------------------------------------------------------------------
+# 서버에 붙지 못할 때 (0.6.1) — 질문은 몇 초 안에 남은 길로 찾고, 색인은 전처럼 다시 시도함
+# - 192.0.2.1 은 설명서용으로 비워 둔 주소라 답이 오지 않음 (RFC 5737)
+#----------------------------------------------------------------------
+def test_question_does_not_wait_for_unreachable_servers(make_index, server, docs):
+    index = make_index()
+    run_index(index, docs)
+    index.close()
+    away = make_index(embed={"url": "http://192.0.2.1:18002/embed", "model": "fake", "dim": DIM},
+                      rerank={"url": "http://192.0.2.1:18003/rerank", "model": "fake"})
+    start_time = time.monotonic()
+    result = search(away, "숙박비 한도")
+    assert time.monotonic() - start_time < 10            # 임베딩 3초 + 리랭커 3초 (전에는 150초쯤)
+    assert result["status"] == "degraded" and result["degraded"] == ["embed", "rerank"]
+    assert "숙박비" in result["hits"][0]["text"]
+
+
+def test_server_errors_are_still_retried(make_index, server, docs):
+    index = make_index()
+    run_index(index, docs)
+    index.close()
+    again = make_index(embed={"url": server.url + "/embed", "model": "fake", "dim": DIM, "retries": 2})
+    server.embed_status, server.embed_calls = 500, 0
+    assert "embed" in search(again, "숙박비 한도")["degraded"] and server.embed_calls == 2

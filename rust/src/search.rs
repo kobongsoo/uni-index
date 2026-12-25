@@ -244,7 +244,7 @@ impl Engine {
 
         // 2) 벡터 + 전문 검색 → 합치기
         let start_time = Instant::now();
-        let vector = self.embedder.embed(std::slice::from_ref(&request.query)).ok().and_then(|mut vectors| vectors.pop());
+        let vector = self.embedder.embed_question(std::slice::from_ref(&request.query)).ok().and_then(|mut vectors| vectors.pop());
         if vector.is_none() {
             result.degraded.push("embed"); // 임베딩이 안 되면 전문 검색만
         }
@@ -332,7 +332,7 @@ impl Engine {
         }
         result.timings_ms.insert("open", elapsed_ms(start_time));
         let start_time = Instant::now();
-        let vectors = media.embedder.embed_images(&image_paths)?;
+        let vectors = media.embedder.embed_images(&image_paths, true)?;
         drop(opened); // 임시 파일 지움
         result.timings_ms.insert("embed", elapsed_ms(start_time));
 

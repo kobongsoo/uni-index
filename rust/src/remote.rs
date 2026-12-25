@@ -13,16 +13,25 @@ use serde_json::{json, Value};
 use crate::config::{EmbedConfig, RerankConfig, TranscribeConfig};
 use crate::error::{Result, UniError, E_FILE, E_REMOTE};
 
+// 질문할 때 서버에 붙기를 기다리는 시간 => 사내망 밖처럼 답이 아예 없는 주소에서 오래 멈춰 있지 않게
+const QUESTION_CONNECT_SEC: u64 = 3;
 const INPUT_ERROR_CODES: [u16; 3] = [400, 413, 422]; // 서버는 멀쩡하고 보낸 글이 문제인 응답
 
 enum CallError {
     Input(String), // 다시 해도 같음
     Server(String),
+    Unreachable(String), // 서버에 붙지 못함
     BadJson(String), // 200 인데 JSON 으로 읽을 수 없는 답
 }
 
 fn make_agent(timeout_sec: f64) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs_f64(timeout_sec)).redirects(0).build()
+}
+
+// 질문할 때 쓰는 것 => 붙기만 짧게 기다리고, 붙은 뒤 답을 기다리는 시간은 같음
+fn make_question_agent(timeout_sec: f64) -> ureq::Agent {
+    let connect = Duration::from_secs(QUESTION_CONNECT_SEC);
+    ureq::AgentBuilder::new().timeout(Duration::from_secs_f64(timeout_sec)).timeout_connect(connect).redirects(0).build()
 }
 
 fn post(agent: &ureq::Agent, url: &str, body: &Value) -> std::result::Result<Value, CallError> {
@@ -50,19 +59,22 @@ fn read_answer(answer: std::result::Result<ureq::Response, ureq::Error>) -> std:
             }
             Err(CallError::Server(message))
         }
+        Err(error) if error.kind() == ureq::ErrorKind::ConnectionFailed => Err(CallError::Unreachable(error.to_string())),
         Err(error) => Err(CallError::Server(error.to_string())),
     }
 }
 
 pub struct Embedder {
     config: EmbedConfig,
-    agent: ureq::Agent,
+    agent: ureq::Agent,          // 색인할 때 => 잠깐 끊긴 서버를 기다려 줌
+    question_agent: ureq::Agent, // 질문할 때 => 붙지 못하면 바로 포기하고 남은 길로 찾음
 }
 
 impl Embedder {
     pub fn new(config: EmbedConfig) -> Self {
         let agent = make_agent(config.timeout_sec);
-        Embedder { config, agent }
+        let question_agent = make_question_agent(config.timeout_sec);
+        Embedder { config, agent, question_agent }
     }
 
     //------------------------------------------------------------------
@@ -70,9 +82,18 @@ impl Embedder {
     // -out: 실패하면 service = 'embed'(서버 문제) | 'embed_input'(글 문제 → 그 파일만 실패)
     //------------------------------------------------------------------
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_texts(texts, false)
+    }
+
+    // 질문의 글 → 벡터 (붙지 못하면 다시 시도하지 않고 바로 실패)
+    pub fn embed_question(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_texts(texts, true)
+    }
+
+    fn embed_texts(&self, texts: &[String], is_question: bool) -> Result<Vec<Vec<f32>>> {
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(self.config.batch) {
-            vectors.extend(self.embed_batch(&json!({"model": self.config.model, "input": batch}), batch.len())?);
+            vectors.extend(self.embed_batch(&json!({"model": self.config.model, "input": batch}), batch.len(), is_question)?);
         }
         Ok(vectors)
     }
@@ -80,7 +101,8 @@ impl Embedder {
     //------------------------------------------------------------------
     // 그림 파일들 → 벡터 (매체 모델). 그림은 요청 본문에 담아 보낸다
     //------------------------------------------------------------------
-    pub fn embed_images(&self, paths: &[PathBuf]) -> Result<Vec<Vec<f32>>> {
+    // -in : is_question = 찾으려고 올린 그림이면 true (붙지 못하면 바로 실패)
+    pub fn embed_images(&self, paths: &[PathBuf], is_question: bool) -> Result<Vec<Vec<f32>>> {
         let mut vectors = Vec::with_capacity(paths.len());
         for batch in paths.chunks(self.config.batch) {
             let mut items = Vec::with_capacity(batch.len());
@@ -88,7 +110,7 @@ impl Embedder {
                 let bytes = std::fs::read(path).map_err(|e| UniError::new(E_FILE, "worker", format!("그림을 읽지 못함: {e}")))?;
                 items.push(json!({"image": STANDARD.encode(bytes)}));
             }
-            vectors.extend(self.embed_batch(&json!({"model": self.config.model, "input": items, "task": "document"}), batch.len())?);
+            vectors.extend(self.embed_batch(&json!({"model": self.config.model, "input": items, "task": "document"}), batch.len(), is_question)?);
         }
         Ok(vectors)
     }
@@ -96,17 +118,19 @@ impl Embedder {
     // 글 질문 → 매체 벡터와 견줄 벡터
     pub fn embed_media_query(&self, question: &str) -> Result<Vec<f32>> {
         let body = json!({"model": self.config.model, "input": [{"text": question}], "task": "query"});
-        self.embed_batch(&body, 1)?.pop().ok_or_else(|| UniError::new(E_REMOTE, "embed", "빈 응답"))
+        self.embed_batch(&body, 1, true)?.pop().ok_or_else(|| UniError::new(E_REMOTE, "embed", "빈 응답"))
     }
 
-    fn embed_batch(&self, body: &Value, count: usize) -> Result<Vec<Vec<f32>>> {
+    fn embed_batch(&self, body: &Value, count: usize, is_question: bool) -> Result<Vec<Vec<f32>>> {
+        let agent = if is_question { &self.question_agent } else { &self.agent };
         let mut last_error = String::new();
         for attempt in 0..self.config.retries.max(1) {
             std::thread::sleep(Duration::from_secs(attempt as u64)); // 0초, 1초, 2초 … 기다렸다가 다시
-            match post(&self.agent, &self.config.url, body) {
+            match post(agent, &self.config.url, body) {
                 Ok(answer) => return self.read_vectors(&answer, count),
                 Err(CallError::Input(message)) => return Err(UniError::new(E_FILE, "embed_input", message)),
-                Err(CallError::BadJson(message)) | Err(CallError::Server(message)) => last_error = message,
+                Err(CallError::Unreachable(message)) if is_question => return Err(UniError::new(E_REMOTE, "embed", message)),
+                Err(CallError::BadJson(message)) | Err(CallError::Server(message)) | Err(CallError::Unreachable(message)) => last_error = message,
             }
         }
         Err(UniError::new(E_REMOTE, "embed", last_error))
@@ -144,7 +168,7 @@ pub struct Reranker {
 
 impl Reranker {
     pub fn new(config: RerankConfig) -> Self {
-        let agent = make_agent(config.timeout_sec);
+        let agent = make_question_agent(config.timeout_sec); // 리랭커는 질문할 때만 부름
         Reranker { config, agent }
     }
 
@@ -166,6 +190,7 @@ impl Reranker {
                     }
                     last_error = "응답 모양이 다름".into();
                 }
+                Err(CallError::Unreachable(message)) => return Err(UniError::new(E_REMOTE, "rerank", message)),
                 Err(CallError::Input(message)) | Err(CallError::BadJson(message)) | Err(CallError::Server(message)) => last_error = message,
             }
         }
@@ -230,7 +255,7 @@ impl Transcriber {
                 Err(CallError::Input(message)) => return Err(UniError::new(E_FILE, "transcribe_input", message)),
                 // 이 소리에서만 이상한 답이 온 것 (말 없는 소리에서 확률이 NaN 으로 온 적이 있음) => 그 파일만 실패로
                 Err(CallError::BadJson(message)) => return Err(UniError::new(E_FILE, "transcribe_input", message)),
-                Err(CallError::Server(message)) => last_error = message,
+                Err(CallError::Server(message)) | Err(CallError::Unreachable(message)) => last_error = message,
             }
         }
         Err(UniError::new(E_REMOTE, "transcribe", last_error))

@@ -428,7 +428,7 @@ impl Run<'_> {
     }
 
     fn embed_pictures(media: &Media, opened: &MediaFiles, image_paths: &[PathBuf]) -> Result<Vec<MediaItem>> {
-        let vectors = media.embedder.embed_images(image_paths)?;
+        let vectors = media.embedder.embed_images(image_paths, false)?;
         Ok(opened.images.iter().zip(vectors).map(|(image, vector)| MediaItem {
             page: image.page, label: image.label.clone(), vector, preview: opened.preview(image),
             start_ms: image.start_ms, end_ms: image.end_ms,
