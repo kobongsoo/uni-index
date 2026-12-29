@@ -33,4 +33,4 @@
 - [x] T402 묶음 만드는 도구 `tools/build_bundle.py`, 맥 묶음 확인
 - [x] T403 윈도우 · 리눅스 묶음 만들고 시험 (`.github/workflows/bundle.yml`, SC-006) → 85개씩 통과, 윈도우 결함 2개 고침
 - [x] T404 글자가 없는 PDF를 그림으로 색인 (FR-017) — `worker/uni_pdf.py` · `rust/src/indexer.rs` · 시험 `worker/tests/test_pdf_worker.py`. 파서와 함께 온 pdfium을 씀
-- [ ] T405 T404를 윈도우 · 리눅스 묶음에서 시험
+- [x] T405 T404를 윈도우 · 리눅스 묶음에서 시험 (2026-12-29, 처리기 40개 · 파이썬 연결 57개 통과)
