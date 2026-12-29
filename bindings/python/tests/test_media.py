@@ -295,3 +295,54 @@ def test_opens_stage1_database(make_media, make_index, folder, tmp_path):       
     assert by_file(index, folder / "펌프.dxf")["status"] == "no_media"
     report = run_index(index, folder)
     assert (report["added"], report["skipped"]) == (3, 1)
+
+
+#----------------------------------------------------------------------
+# 글자가 없는 PDF 는 그림으로 (FR-017). 처리기는 가짜 — 진짜 PDF 를 그리는 시험은 worker/tests/test_pdf_worker.py
+#----------------------------------------------------------------------
+# 흰 종이 한 쪽 => 문서 파서가 글자를 찾지 못함
+BLANK_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+             b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Size 4/Root 1 0 R>>\n%%EOF")
+
+
+def test_picture_pdf(make_media, make_index, tmp_path, media_server, worker_log, monkeypatch):      # noqa: F811
+    folder = tmp_path / "PDF"
+    folder.mkdir()
+    (folder / "ok_노란_크레인_조립_그림.pdf").write_bytes(BLANK_PDF)
+    (folder / "fail_빈쪽.PDF").write_bytes(BLANK_PDF)
+    (folder / "규정.md").write_text("# 규정\n\n숙박비 한도는 하루 십만원이다.\n", encoding="utf-8")
+
+    # 1) 그림 색인을 끄면 까닭을 알려 주고 실패
+    plain = make_index()
+    reasons = [failure["reason"] for failure in run_index(plain, folder)["failed"]]
+    assert len(reasons) == 2 and all("글자가 없는 PDF" in reason for reason in reasons)
+
+    # 2) 켜면 그림으로. 그림도 없으면 처리기의 까닭으로 실패
+    index = make_media()
+    report = run_index(index, folder)
+    assert report["images"] == 1 and [failure["reason"].count("내용이 없는 PDF") for failure in report["failed"]] == [1]
+    found = index.call("search", {"query": "노란 크레인", "groups": ["all"], "kinds": ["image"], "media_top_k": 3})["media_hits"]
+    assert [(hit["title"], hit["kind"], hit["format"], hit["page"], hit["has_preview"]) for hit in found] == [("ok_노란_크레인_조립_그림", "image", "pdf", 1, True)]
+    assert index.call("search", {"query": "노란 크레인", "groups": ["다른"], "media_top_k": 3})["media_hits"] == []
+
+    # 3) 다시 색인해도 건너뜀, 처리기 판이 바뀌면 다시
+    assert run_index(index, folder)["skipped"] == 2
+    monkeypatch.setenv("FAKE_WORKER_VERSION", "2")
+    index = make_media()
+    assert run_index(index, folder)["updated"] == 1
+    assert_no_temp_left(worker_log)
+
+
+# 그림 임베딩 서버가 꺼져 있으면 이 PDF 만 실패하고 문서는 계속. 서버를 켜고 다시 하면 됨
+def test_picture_pdf_server_down(make_media, tmp_path, media_server):
+    folder = tmp_path / "PDF"
+    folder.mkdir()
+    (folder / "ok_크레인.pdf").write_bytes(BLANK_PDF)
+    (folder / "하_규정.md").write_text("# 규정\n\n숙박비 한도는 하루 십만원이다.\n", encoding="utf-8")
+    index = make_media()
+    media_server.status = 500
+    report = run_index(index, folder)
+    assert (report["stopped"], report["added"], len(report["failed"])) == ("", 1, 1)
+    media_server.status = 200
+    report = run_index(index, folder)
+    assert (report["images"], report["skipped"], report["failed"]) == (1, 1, [])

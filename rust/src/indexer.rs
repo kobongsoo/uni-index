@@ -308,6 +308,10 @@ impl Drop for LockGuard<'_> {
     }
 }
 
+fn is_pdf(file: &Path) -> bool {
+    file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
 impl Run<'_> {
     //------------------------------------------------------------------
     // 문서 하나 => 바뀌었는지 확인 → 글 뽑기 → 벡터 → 저장
@@ -320,10 +324,16 @@ impl Run<'_> {
         let content_hash = file_hash(file).map_err(|e| UniError::new(E_FILE, "file", e.to_string()))?;
         let old = self.existing.get(&doc_id);
         let media = self.engine.media.as_ref().filter(|media| media.handles(file));
-        let index_hash = match media {
-            Some(media) if media.av_for(file).is_some() => &self.av_hash,
-            Some(_) => &self.media_hash,
-            None => &self.index_hash,
+        // [bong][2026-12-29] 그림으로 색인했던 PDF 는 그림처럼 견줌 => 처리기 · 매체 모델이 바뀌면 다시 색인 (FR-017)
+        let pdf_media = self.engine.media.as_ref().filter(|_| media.is_none() && is_pdf(file));
+        let was_picture = old.is_some_and(|old| old.kind == "image");
+        let picture_hash = match pdf_media {
+            Some(pdf_media) if was_picture => self.engine.media_hash(pdf_media).unwrap_or_default(), // 처리기가 없으면 바뀐 것으로 봄
+            _ => String::new(),
+        };
+        let old_hash = match media {
+            None if !picture_hash.is_empty() => &picture_hash,
+            _ => self.document_hash(media, file),
         };
         let mut groups = self.request.groups.clone();
         groups.sort();
@@ -333,7 +343,7 @@ impl Run<'_> {
             old_groups.sort();
             let is_same_title = self.request.title.is_empty() || old.title == self.title(file);
             is_same_title && old.status == "ok" && old.content_hash.as_deref() == Some(&content_hash)
-                && old.index_hash.as_deref() == Some(index_hash) && old_groups == groups
+                && old.index_hash.as_deref() == Some(old_hash) && old_groups == groups
         });
         if is_unchanged && !self.request.force {
             report.skipped += 1;
@@ -345,9 +355,20 @@ impl Run<'_> {
         let mut prepared = match media {
             Some(media) => match media.av_for(file) {
                 Some(av) => self.prepare_av(media, av, file, &title, tell)?,
-                None => self.prepare_media(media, file, &title)?,
+                None => self.prepare_media(media, media.open(file)?, &title)?,
             },
-            None => self.prepare_document(file, &title)?,
+            None => match (self.prepare_document(file, &title), pdf_media) {
+                (Err(error), Some(pdf_media)) if error.code == E_FILE => self.prepare_picture_pdf(pdf_media, file, &title)?,
+                (Err(error), None) if error.code == E_FILE && is_pdf(file) && error.message.contains("pdf:empty") => {
+                    return Err(UniError::new(E_FILE, "pdf", "글자가 없는 PDF (이미지 · 도면 색인을 켜면 그림으로 색인함)"));
+                }
+                (prepared, _) => prepared?,
+            },
+        };
+        // [bong][2026-12-29] 이번에 그림으로 색인했으면 그 지문 · 매체 모델로 남김
+        let (index_hash, media) = match pdf_media {
+            Some(pdf_media) if prepared.kind == "image" => (self.engine.media_hash(pdf_media)?, Some(pdf_media)),
+            _ => (self.document_hash(media, file).to_string(), media),
         };
 
         // 3) 벡터
@@ -358,7 +379,7 @@ impl Run<'_> {
         prepared.warnings.truncate(MAX_WARNINGS);
         let document = Document {
             doc_id, title: title.clone(), path, format: prepared.format, kind: prepared.kind,
-            status: "ok".into(), error: None, content_hash: Some(content_hash), index_hash: Some(index_hash.clone()),
+            status: "ok".into(), error: None, content_hash: Some(content_hash), index_hash: Some(index_hash),
             chunks: prepared.chunks.len() as i64, warnings: json!(prepared.warnings), groups, indexed_at: None, source: self.engine.store.source().to_string(),
         };
         let media_model = media.map_or("", |media| media.model.as_str());
@@ -379,6 +400,15 @@ impl Run<'_> {
         Ok(format!("청크 {}개{images}", prepared.chunks.len()))
     }
 
+    // 파일 종류에 맞는 색인 방법의 지문
+    fn document_hash(&self, media: Option<&Media>, file: &Path) -> &str {
+        match media {
+            Some(media) if media.av_for(file).is_some() => &self.av_hash,
+            Some(_) => &self.media_hash,
+            None => &self.index_hash,
+        }
+    }
+
     fn title(&self, file: &Path) -> String {
         if self.request.title.is_empty() { title_of(file) } else { nfc(&self.request.title) }
     }
@@ -397,11 +427,21 @@ impl Run<'_> {
     }
 
     //------------------------------------------------------------------
+    // [bong][2026-12-29] 글자가 없는 PDF => 쪽마다 그림으로 만들어 이미지처럼 색인 (FR-017)
+    // => 임베딩 서버가 꺼져 있어도 이 파일만 실패로 둔다. 다른 문서의 색인까지 멈추지 않게
+    //------------------------------------------------------------------
+    fn prepare_picture_pdf(&self, media: &Media, file: &Path, title: &str) -> Result<Prepared> {
+        let parser = self.engine.parser.as_ref().ok_or_else(|| UniError::invalid("설정에 parser 가 없음"))?;
+        let opened = media.open_pdf(file, &parser.pdfium_path())?;
+        self.prepare_media(media, opened, title).map_err(|error| UniError::new(E_FILE, "pdf", format!("글자가 없는 PDF 를 그림으로 색인하지 못함: {}", error.message)))
+    }
+
+    //------------------------------------------------------------------
     // 그림 · 도면 풀기 => 글(도면 글자 또는 그림 속 글자) + 그림 벡터 + 미리보기
     //------------------------------------------------------------------
-    fn prepare_media(&self, media: &Media, file: &Path, title: &str) -> Result<Prepared> {
-        // 1) 별도 프로세스에서 풀기
-        let opened = media.open(file)?;
+    // -in: opened = 별도 프로세스에서 푼 것
+    fn prepare_media(&self, media: &Media, opened: MediaFiles, title: &str) -> Result<Prepared> {
+        // 1) 알릴 것과 그림 자리
         let mut warnings: Vec<serde_json::Value> = opened.warnings.iter().map(|warning| json!(warning)).collect();
         let image_paths = opened.image_paths();
 

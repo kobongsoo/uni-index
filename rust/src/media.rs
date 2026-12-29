@@ -265,9 +265,15 @@ impl Media {
 
     pub fn open(&self, path: &Path) -> Result<MediaFiles> {
         match self.av_for(path) {
-            Some(av) => av.worker.open(path),
-            None => self.worker.open(path),
+            Some(av) => av.worker.open(path, &[]),
+            None => self.worker.open(path, &[]),
         }
+    }
+
+    // [bong][2026-12-29] 글자가 없는 PDF 를 쪽마다 그림으로 (FR-017)
+    // -in: pdfium = 문서 파서와 함께 온 PDF 그리는 라이브러리의 경로
+    pub fn open_pdf(&self, path: &Path, pdfium: &Path) -> Result<MediaFiles> {
+        self.worker.open(path, &["--pdfium".as_ref(), pdfium.as_os_str()])
     }
 }
 
@@ -299,11 +305,12 @@ impl Worker {
     // 파일 하나 풀기
     // -out: MediaFiles (그림이 없을 수도 있음), 풀지 못하면 그 파일만의 오류(E_FILE)
     //------------------------------------------------------------------
-    fn open(&self, path: &Path) -> Result<MediaFiles> {
+    fn open(&self, path: &Path, options: &[&std::ffi::OsStr]) -> Result<MediaFiles> {
         let folder = TempFolder::new()?;
         let error_path = folder.0.join("stderr.txt");
         let errors = std::fs::File::create(&error_path).map_err(|e| worker_error(e.to_string()))?;
-        let arguments = ["--input".as_ref(), path.as_os_str(), "--out-dir".as_ref(), folder.0.as_os_str()];
+        let mut arguments = vec!["--input".as_ref(), path.as_os_str(), "--out-dir".as_ref(), folder.0.as_os_str()];
+        arguments.extend(options);
         let mut child = spawn(&self.config, &arguments, Stdio::null(), errors.into())?;
         let status = wait(&mut child, self.config.timeout_sec)?;
 

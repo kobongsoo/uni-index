@@ -4,6 +4,7 @@
 # - 실행 : python uni_media_worker.py --input 도면.dxf --out-dir /임시/폴더
 #          => /임시/폴더/result.json 과 그림 파일. 라이브러리가 파일마다 새로 띄우고, 오래 걸리면 끝낸다
 # - 출처 : https://ezdxf.readthedocs.io/  (그리는 방법은 cli_decide/src/cad/cad_worker.py 를 참고)
+# - [bong][2026-12-29] 글자가 없는 PDF 도 그림으로 푼다 (uni_pdf.py). 다른 결과는 그대로라 VERSION 은 올리지 않음
 # - 주의 : DWG 는 바깥 변환 프로그램(--dwg2dxf)을 줬을 때만 된다. LibreDWG 는 GPL 이라 함께 넣지 않는다
 #----------------------------------------------------------------------
 # result.json : {"kind": "image" | "cad" | "cad3d", "format": "dxf", "texts": ["…"], "error": "",
@@ -208,13 +209,16 @@ def process_cad(path:str, out_dir:str, dwg2dxf:str)->dict:
     return {"kind": "cad", "format": file_format, "texts": texts, "images": images, "warnings": warnings}
 
 
-def process(path:str, out_dir:str, dwg2dxf:str)->dict:
+def process(path:str, out_dir:str, dwg2dxf:str, pdfium:str="")->dict:
     extension = os.path.splitext(path)[1].lower()
     if extension in CAD_EXTENSIONS:
         return process_cad(path, out_dir, dwg2dxf)
     if extension in CAD3D_EXTENSIONS:
         from uni_cad3d import process_cad3d             # 무거운 라이브러리는 3D 일 때만
         return process_cad3d(path, out_dir)
+    if extension == ".pdf":
+        from uni_pdf import process_pdf
+        return process_pdf(path, out_dir, pdfium)
     return process_image(path, out_dir)
 
 
@@ -243,6 +247,7 @@ def main():
     parser.add_argument("--input", default="")
     parser.add_argument("--out-dir", default="")
     parser.add_argument("--dwg2dxf", default="", help="DWG → DXF 변환 프로그램 경로")
+    parser.add_argument("--pdfium", default="", help="PDF 를 그릴 pdfium 경로 (라이브러리가 문서 파서의 것을 줌)")
     parser.add_argument("--version", action="store_true")
     args = parser.parse_args()
     if args.version:
@@ -253,9 +258,9 @@ def main():
     # matplotlib 가 글꼴 목록을 저장할 곳 => 홈 폴더에 쓸 수 없는 계정에서도 되게
     if "MPLCONFIGDIR" not in os.environ and not os.access(os.path.expanduser("~"), os.W_OK):
         os.environ["MPLCONFIGDIR"] = os.path.join(tempfile.gettempdir(), "uni-index-matplotlib")
-    write_result(args.out_dir, lambda: process(args.input, args.out_dir, args.dwg2dxf))
+    write_result(args.out_dir, lambda: process(args.input, args.out_dir, args.dwg2dxf, args.pdfium))
 
 
 if __name__ == "__main__":
-    sys.modules["uni_media_worker"] = sys.modules["__main__"]     # uni_cad3d 가 같은 MediaError 를 쓰게
+    sys.modules["uni_media_worker"] = sys.modules["__main__"]     # uni_cad3d · uni_pdf 가 같은 MediaError 를 쓰게
     sys.exit(main())

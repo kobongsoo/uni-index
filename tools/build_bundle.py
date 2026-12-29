@@ -246,7 +246,7 @@ def build_media(folder:str, version:str, python_home:str, is_offline:bool):
 
     # 3) 처리기와 라이선스
     os.makedirs(f'{folder}/media/worker')
-    for name in ["uni_media_worker.py", "uni_cad3d.py", "uni_av_worker.py", "requirements.txt"]:
+    for name in ["uni_media_worker.py", "uni_cad3d.py", "uni_pdf.py", "uni_av_worker.py", "requirements.txt"]:
         shutil.copy(os.path.join(ROOT, "worker", name), f'{folder}/media/worker')
     licenses = f'{folder}/licenses-media'
     rows = python_licenses(site=site, target=f'{licenses}/python')

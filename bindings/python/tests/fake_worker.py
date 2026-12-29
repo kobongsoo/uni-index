@@ -18,9 +18,18 @@ path = sys.argv[sys.argv.index("--input") + 1]
 out_dir = sys.argv[sys.argv.index("--out-dir") + 1]
 with open(os.environ["FAKE_WORKER_LOG"], "a", encoding="utf-8") as f:
     f.write(out_dir + "\n")
-with open(path, encoding="utf-8") as f:
-    content = f.read()
+if path.lower().endswith(".pdf"):                       # PDF 는 이름의 지시대로. pdfium 의 진짜 경로를 받아야 함
+    assert os.path.isfile(sys.argv[sys.argv.index("--pdfium") + 1])
+    content = os.path.splitext(os.path.basename(path))[0].replace("_", " ")
+else:
+    assert "--pdfium" not in sys.argv
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
 order = content.split()[0]
+if order == "fail":
+    with open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8") as f:
+        json.dump({"error": "내용이 없는 PDF"}, f)
+    sys.exit(0)
 if order == "die":
     print("처리기 안에서 난 오류", file=sys.stderr)
     sys.stderr.flush()

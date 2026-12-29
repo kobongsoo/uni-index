@@ -4,7 +4,7 @@
 // - 핸들 하나를 동시에 쓰지 않게 차례를 세운다
 //----------------------------------------------------------------------
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use libloading::Library;
@@ -145,6 +145,12 @@ impl DocParser {
             *opened = Some(OpenedParser::open(&self.config)?);
         }
         work(opened.as_ref().expect("위에서 열었음"))
+    }
+
+    // [bong][2026-12-29] 파서와 같은 폴더에 있는 PDF 그리는 라이브러리 (글자가 없는 PDF 를 그림으로 만들 때)
+    pub fn pdfium_path(&self) -> PathBuf {
+        let name = if cfg!(windows) { "pdfium.dll".to_string() } else { format!("libpdfium{}", std::env::consts::DLL_SUFFIX) };
+        Path::new(&self.config.lib_path).with_file_name(name)
     }
 
     pub fn version(&self) -> Result<String> {
