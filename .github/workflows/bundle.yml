@@ -17,8 +17,8 @@ env:
   PYTHONUTF8: "1"
   AWS_LC_SYS_PREBUILT_NASM: "1"      # 윈도우에서 암호화 라이브러리(MongoDB 연결용)를 NASM 없이 빌드
   PYTHON_VERSION: "3.12.16"
-  PARSER: struct_docparse-0.7.0-1feb569
-  PARSER_TAG: v0.7.0
+  PARSER: struct_docparse-0.8.0-cfc4666
+  PARSER_TAG: v0.8.0
 
 jobs:
   bundle:
@@ -32,21 +32,21 @@ jobs:
             library: libuni_index.dylib
             parser_library: libstruct_docparse.dylib
             python: bin/python3.12
-            parser_sha256: b79235e8519315a5a387bcd96ae31da5f4a87d6b42baa9afb16080b4e0d986c6
+            parser_sha256: dff1a3aca501189bd4fd56088dbcc866022afcd77806bec0fc5dc8e31a79c1e1
           - os: windows-2022
             system: windows-x64
             archive: zip
             library: uni_index.dll
             parser_library: struct_docparse.dll
             python: python.exe
-            parser_sha256: 4b6c4d7b4017bacdccd31cf4f9e3f95a2f615bf0fe4e86ce0fd5bdc2cb3862a0
+            parser_sha256: 1f1c9ed5b4109ec6ab4e0233e19e526cb6d1e03c6a3c69a5ba441809a7b4f7ae
           - os: ubuntu-22.04
             system: linux-x64
             archive: tgz
             library: libuni_index.so
             parser_library: libstruct_docparse.so
             python: bin/python3.12
-            parser_sha256: 181f31b07e5d2a1acb88c8fb7a0356f8a64407383469cd8084b7916777740015
+            parser_sha256: eae8b8e5604683bd4d0bc05a4e465a95caebbe90f325fb32fa3cf2c2ffa90305
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:

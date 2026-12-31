@@ -34,7 +34,7 @@ def store_options(store:str, name:str)->dict:
 
 # 글 색인용 전체 설정 (벡터 · 리랭커는 대리 서버)
 def text_options(store_part:dict)->dict:
-    parser = f'{PROJECTS}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib'
+    parser = f'{PROJECTS}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/libstruct_docparse.dylib'
     from da_app.config import load_config       # deepagent/.venv 의 파이썬으로 실행
     config = load_config()
     retrieve = config["retrieve"]

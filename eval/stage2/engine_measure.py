@@ -30,7 +30,7 @@ OPTIONS = {
     "db": DB,
     "embed": {"url": os.environ.get("UNI_EMBED_URL", "http://127.0.0.1:18002/v1/embeddings"), "model": "bge-m3-ko", "dim": 1024},
     "rerank": {"url": os.environ.get("UNI_RERANK_URL", "http://127.0.0.1:18003/v1/rerank"), "model": "bge-reranker-v2-m3-ko"},
-    "parser": {"lib_path": f'{PROJECT}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib',
+    "parser": {"lib_path": f'{PROJECT}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/libstruct_docparse.dylib',
                "min_version": "0.7.0", "chunk": {"tokenizer": f'{PROJECT}/deepagent/models/bge-m3-ko/tokenizer.json',
                                                  "unit": "tokens", "mode": "structured", "tokens": 256}},
     "media": {"embed": {"url": "http://127.0.0.1:8091/v1/embeddings", "model": "embeddinggemma-2@f9972ac2", "dim": 768, "batch": 8},

@@ -24,7 +24,7 @@ PROJECTS = os.path.dirname(ROOT)
 LIB_NAME = {"darwin": "libuni_index.dylib", "win32": "uni_index.dll"}.get(sys.platform, "libuni_index.so")
 LIB_PATH = os.environ.get("UNI_TEST_LIB", os.path.join(ROOT, "rust", "target", "release", LIB_NAME))
 PARSER = os.environ.get("UNI_TEST_PARSER", os.path.join(
-    PROJECTS, "Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib"))
+    PROJECTS, "Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/libstruct_docparse.dylib"))
 TOKENIZER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiny_tokenizer.json")      # 낱말 수를 세는 작은 것
 DIM = 64
 

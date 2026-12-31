@@ -13,7 +13,7 @@ from test_worker import draw, run
 
 PROJECTS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 PARSER = os.environ.get("UNI_TEST_PARSER", os.path.join(
-    PROJECTS, "Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/libstruct_docparse.dylib"))
+    PROJECTS, "Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/libstruct_docparse.dylib"))
 PDFIUM_NAME = {"darwin": "libpdfium.dylib", "win32": "pdfium.dll"}.get(sys.platform, "libpdfium.so")
 PDFIUM = os.path.join(os.path.dirname(PARSER), PDFIUM_NAME)
 

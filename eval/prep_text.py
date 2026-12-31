@@ -22,7 +22,7 @@ import numpy as np
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = f'{EVAL_DIR}/data'
 PROJECT = "/Volumes/데이터/project"
-SDP = f'{PROJECT}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib/sdp'
+SDP = f'{PROJECT}/Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64/lib/sdp'
 KOPUB_QUESTIONS = f'{PROJECT}/dataset/eval/evalset_kopub_sub62.jsonl'
 EMBED_URL = os.environ.get("UNI_EMBED_URL", "http://127.0.0.1:18002/v1/embeddings")
 CHUNK_CHARS = 500               # 한국어 약 256토큰 => deepagent 의 조각 크기와 비슷하게

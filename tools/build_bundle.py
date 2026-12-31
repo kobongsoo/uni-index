@@ -1,7 +1,7 @@
 #----------------------------------------------------------------------
 # 배포 묶음 만들기 — 가벼운 묶음(문서)과 매체 묶음(파이썬 + 처리기)
-# - 준비 : cargo build --release · 문서 파서 0.7.0 묶음 · uv (매체 묶음을 만들 때)
-# - 실행 : python tools/build_bundle.py --parser ../Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64
+# - 준비 : cargo build --release · 문서 파서 0.8.0 묶음 · uv (매체 묶음을 만들 때)
+# - 실행 : python tools/build_bundle.py --parser ../Struct-DocParse-OCR-rust/dist/struct_docparse-0.8.0-cfc4666-macos-arm64
 #          [--python-home <옮겨도 도는 파이썬 폴더>]  주면 매체 묶음도 만듦      [--offline]  새로 내려받지 않음
 # - 출력 : dist/uni_index-<판>-<OS>/ · dist/uni_index-media-<판>-<OS>/ 와 각각의 압축 파일 (.tgz, 윈도우는 .zip)
 # - 출처 : 파이썬은 https://github.com/astral-sh/python-build-standalone (uv python install 이 받는 것)
@@ -267,7 +267,7 @@ def build_media(folder:str, version:str, python_home:str, is_offline:bool):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--parser", required=True, help="struct_docparse 0.7.0 묶음 폴더")
+    parser.add_argument("--parser", required=True, help="struct_docparse 0.8.0 묶음 폴더")
     parser.add_argument("--python-home", default="", help="옮겨도 도는 파이썬 3.12 폴더. 비우면 매체 묶음은 만들지 않음")
     parser.add_argument("--out", default=os.path.join(ROOT, "dist"))
     parser.add_argument("--offline", action="store_true")
