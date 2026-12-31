@@ -39,7 +39,7 @@ jobs:
             library: uni_index.dll
             parser_library: struct_docparse.dll
             python: python.exe
-            parser_sha256: 1f1c9ed5b4109ec6ab4e0233e19e526cb6d1e03c6a3c69a5ba441809a7b4f7ae
+            parser_sha256: 753d726908a0a9c020ace26e00599ace1713cb7b783010bad65da7786444b985
           - os: ubuntu-22.04
             system: linux-x64
             archive: tgz
